@@ -280,10 +280,8 @@ restart them: a source that is down would restart every one.
 
 ### Metrics
 
-`feeds.admin().withQueryTimeout(Duration.ofSeconds(5))` limits how long each of its statements may run, for callers such as
-a dashboard that shouldn't wait on a slow database.
-
-Give `Feeds.builder(...)` a `FeedObserver` to measure or trace each page.
+`tidemark-micrometer` has metrics and traces, with a Grafana dashboard and alerts; see [Monitoring](monitoring.md). For something
+else, pass a `FeedObserver` to the builder.
 
 ## Publishing a feed
 
