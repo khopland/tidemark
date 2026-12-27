@@ -21,7 +21,9 @@ public class ReleasesFeed implements FeedHandler<FeedItem> {
 
     @Override
     public void onEntry(FeedItem item, FeedContext ctx) throws SQLException {
-        try (PreparedStatement insert = ctx.connection().prepareStatement("INSERT INTO releases (id, title) VALUES (?, ?)")) {
+        try (PreparedStatement insert = ctx.connection().prepareStatement("""
+                INSERT INTO releases (id, title) VALUES (?, ?)
+                ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title""")) {
             insert.setString(1, item.id());
             insert.setString(2, item.title());
             insert.executeUpdate();
@@ -32,6 +34,8 @@ public class ReleasesFeed implements FeedHandler<FeedItem> {
 Feeds feeds = Feeds.builder(dataSource).handler(new ReleasesFeed()).build();
 feeds.start();
 ```
+
+A web feed gives an item again when it has been edited, so the statement has to be ready for a release it has.
 
 Run the same on every node, and `close()` the feeds when it stops. The name of the class, here `releases`, is the name of the
 feed, which its position is stored under. Give it another with `@FeedName`, for example before you rename the class.
@@ -96,7 +100,7 @@ A source is made with `of(...)` and changed with methods that return a new one:
 
 ```java
 KafkaSource.strings("orders", "kafka:9092").maxIdleConsumers(16);
-JdbcFeedSource.table(dataSource, "shop.orders o", "o.id", rs -> rs.getString("payload")).where("o.paid");
+JdbcFeedSource.table(dataSource, "shop.orders o", "o.id", rs -> rs.getString("payload")).where("o.country = 'NO'");
 ```
 
 To reshape entries before they reach a handler, call `source.map(mapper)` on any `CursorSource` or `AckSource` (pass a
@@ -180,8 +184,21 @@ each gets deserializers of its own from the suppliers you pass.
 
 ### Database tables
 
-`JdbcFeedSource.table` takes a table with its schema and an alias, such as `shop.orders o`. Counting how far a feed is behind gives
+`JdbcFeedSource.table` takes a table in Postgres with its schema and an alias, such as `shop.orders o`, and a `bigint` column that
+grows. It reads each row once, when the cursor passes it, so `where` should be about what doesn't change: an order that is paid
+later is not found by `o.paid`. Counting how far a feed is behind gives
 up after `lagTimeout` (5 seconds).
+
+Rows don't commit in the order of their ids: one transaction takes 41, another takes 42 and commits first. The source therefore
+gives rows only when everyone who was writing to the table at the time is done. It blocks no writer, but **a transaction that
+writes to the table and stays open holds the feed back**. The lag shows it, and after a minute the log says who.
+
+| The value of the column | What to do |
+|---|---|
+| The `INSERT` takes it: an identity or `serial` column | Nothing |
+| The application takes it first, as Hibernate does with `GenerationType.SEQUENCE`, or the sequence has a `CACHE` above 1 | **Rows can be skipped.** Use another column, or a [published feed](#publishing-a-feed) |
+| It commits in order, by a single writer or under a lock | `commitOrdered()` saves looking for writers |
+| It is in a view, a foreign table or on a standby | Reading fails, as writers can't be seen there. Read the table itself, or use `commitOrdered()` if it does commit in order |
 
 ## Operating feeds
 
@@ -206,6 +223,32 @@ After a seek or a reset, a `BACKWARD_THEN_FORWARD` feed reads forward from the n
 scan backward again. `reset` also resumes what is paused: the feed, and each of its partitions, whether you paused it or it
 stopped after an error. A replay waits while its feed or partition is paused, and
 is listed for 30 days after it ended.
+
+### Health
+
+`feeds.health()` tells whether the feeds are `UP`, `DEGRADED`, `DOWN` or `STOPPED` (not started here, or closed), with a list of
+what is wrong. It reads only the database, for at most 5 seconds once it has a connection, and is `DOWN` if that fails. With the
+JDK's server:
+
+```java
+server.createContext("/health", exchange -> {
+    FeedHealth health = feeds.health();
+    byte[] body = health.toString().getBytes(StandardCharsets.UTF_8); // names feeds and their errors, so not for everybody
+    exchange.sendResponseHeaders(health.ok() ? 200 : 503, body.length);
+    exchange.getResponseBody().write(body);
+    exchange.close();
+});
+```
+
+| Problem | Set by | Unless set |
+|---|---|---|
+| A partition fails, or the source can't tell which partitions it has | `healthOnError`, after `healthGracePeriod` | `DOWN`, at once |
+| A feed or partition is paused | `healthOnPause`, after `pauseGracePeriod` | `IGNORE` |
+
+What is ignored, or within its grace period, is in the list too. All nodes with the same feeds say the same, so don't let it
+restart them: a source that is down would restart every one.
+
+### Metrics
 
 `feeds.admin().withQueryTimeout(Duration.ofSeconds(5))` limits how long each of its statements may run, for callers such as
 a dashboard that shouldn't wait on a slow database.
@@ -273,6 +316,21 @@ TransactionBinding spring = work -> {
 
 To append many events, use `orderEvents.appendAll(events, OrderEvent::id)`, with a function that gives each its key. It
 stores them with one statement, which is many times faster than one at a time.
+
+`withHeaders` says something about an event beside the event itself, such as its type:
+
+```java
+orderEvents.withHeaders(Map.of("type", "OrderPaid")).append(order.id(), event);
+```
+
+What every event should have, such as the trace it belongs to, is set once, and the code that appends needn't know:
+
+```java
+Feeds.builder(dataSource).eventHeaders(() -> Map.of("traceparent", tracing.current()))
+```
+
+Headers follow the event to `FeedEvent.headers()` in sinks and formats, to the headers of a Kafka record, and through
+`SequenceJsonFormat` to `PublishedEntry.headers()`. Names that begin with `tidemark-` are taken.
 
 A bare `append(...)` throws in a `FeedHandler`, where the event would be repeated if the page is handled again.
 
@@ -389,7 +447,9 @@ In your code:
 | `VardeFeeds.builder()`, in `Varde.Builder.configure` | `Feeds.builder(dataSource)`, which you start and close yourself |
 | `ctx.push(...)`, `orderEvents.from(task)` | As [above](#with-varde) |
 | `retryPolicy(...)` | `retryBackoff(first, max)` |
-| `varde.feed.*` properties, meters, the health indicator, `/varde/admin/feeds` and the dashboard's page | Nothing yet: use `Feeds.Builder`, a `FeedObserver` and `Feeds.feed(name)` |
+| `varde.feed.*` properties, meters, `/varde/admin/feeds` and the dashboard's page | Nothing yet: use `Feeds.Builder`, a `FeedObserver` and `Feeds.feed(name)` |
+| The health indicator | `feeds.health()` |
+| `JdbcFeedSource`, which took it that rows commit in order | It waits for those who write to the table, unless you call `commitOrdered()` |
 | MDC keys `varde.feed`, `varde.partition`, `varde.replay` | `feed`, `feed.partition`, `feed.replay` |
 | `tester.drain("feed.releases")` in tests | `FeedTester`, or `feeds.readDue("releases")` |
 

@@ -9,7 +9,8 @@ How several nodes share the reading of feeds, with nothing but Postgres between 
 - **`feed_seen_key`** has the deduplication keys. Its primary key is its only index. The keeper walks that index to find
   keys that are too old.
 - **`feed_event`** has the events of published feeds. An event commits without a position, and the first reader after that
-  gives it the next one, so a reader that has passed a position can't miss an event that commits later.
+  gives it the next one, so a reader that has passed a position can't miss an event that commits later. Its headers
+  are names and values in turn, in an array.
 - **`feed_schema_version`** says which scripts have run.
 
 There are no functions or triggers. Every statement is a file in `tidemark-core/src/main/resources/.../sql`.
@@ -83,6 +84,19 @@ sends to *other* systems can always be sent twice, and must be repeatable.
 The keeper asks the sources for their partitions at the start and every `keeperInterval`, and creates the rows that are
 missing. A partition that is due, but that the source no longer has, gets the `next_poll_at` `infinity`. The keeper makes it due
 when it is back.
+
+## Tables of others
+
+`JdbcFeedSource` reads tables that aren't made for it, where ids are taken in one order and commit in another. It can't number the
+rows, so it finds out how far the ids are settled:
+
+1. Read the highest id there is.
+2. Then read from `pg_locks` which transactions hold the lock that writing to the table takes. An `INSERT` takes it before it
+   takes an id, and keeps it until its transaction ends. So whoever took a lower id is among them, or has ended.
+3. When all of them have ended, no row can appear up to that id. Read the rows.
+
+A read waits up to a second for step 3. Then it leaves the rest to the next poll, and remembers whom it waits for, so that a table
+that somebody always writes to moves on too. This is in the node's memory only: another node starts at step 1.
 
 ## Shutting down
 

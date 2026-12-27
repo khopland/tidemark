@@ -59,6 +59,13 @@ public final class Feed<E> {
     private final boolean deduplicates;
     private final boolean stops;
     private volatile @Nullable Set<String> partitions;
+    private volatile @Nullable Failure unlisted;
+
+    /** @param at as {@link System#nanoTime()} */
+    private record Failure(long at, String error) {}
+
+    /** The source has never told its partitions, for so long and because of this. Nothing in the database says so. */
+    record Unlisted(Duration lasted, String error) {}
 
     @SuppressWarnings("unchecked")
     Feed(String name, FeedHandler<E> handler, FeedOptions options) {
@@ -259,12 +266,27 @@ public final class Feed<E> {
         try {
             List<String> found = source.partitions().stream().map(Feed::checkPartition).toList();
             partitions = Set.copyOf(found);
+            unlisted = null;
             return found;
         } catch (RuntimeException e) {
+            notListed(e);
             throw e;
         } catch (Throwable t) {
+            notListed(t);
             throw new FeedException("Failed to list partitions for feed '" + name + "'", Failures.asException(t));
         }
+    }
+
+    private void notListed(Throwable t) {
+        Failure first = unlisted;
+        if (partitions == null) {
+            unlisted = new Failure(first != null ? first.at() : System.nanoTime(), "Failed to list partitions: " + t);
+        }
+    }
+
+    @Nullable Unlisted unlisted() {
+        Failure failure = unlisted;
+        return failure == null ? null : new Unlisted(Duration.ofNanos(System.nanoTime() - failure.at()), failure.error());
     }
 
     /** The cursor of a position; {@link Position#CURRENT} is where a partition that isn't there yet will start. */

@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -83,6 +84,7 @@ final class PublishedFeedTest {
     private final RecordingSink b = new RecordingSink();
     private final RecordingSink onlyNew = new RecordingSink();
     private final MemoryFeed<String> inbound = MemoryFeed.of();
+    private final AtomicReference<Map<String, String>> trace = new AtomicReference<>(Map.of());
     private final AtomicReference<String> feedHandlerError = new AtomicReference<>();
 
     @RegisterExtension
@@ -90,6 +92,7 @@ final class PublishedFeedTest {
         .schema("orders_q")
         .keeperInterval(Duration.ofMillis(50))
         .transactions(work -> TRANSACTION.isBound() && TRANSACTION.get().join(work))
+        .eventHeaders(() -> trace.get())
         .publish(FeedPublication.of(OrderEvents.class)
             .to("a", a)
             .to("b", b)
@@ -132,6 +135,31 @@ final class PublishedFeedTest {
         assertThat(b.events.get(8).key()).isEqualTo("k-v8");
         assertThat(b.events).extracting(FeedEvent::id).doesNotHaveDuplicates();
         assertThat(b.events.getLast().key()).isEqualTo("order-1");
+    }
+
+    @Test
+    void eventsHaveTheHeadersOfTheApplicationAndTheirOwn() throws Exception {
+        orderEvents.append("1", "none");
+        trace.set(Map.of("traceparent", "00-abc", "type", "unknown"));
+        orderEvents.append("2", "traced");
+        PublishedFeed<String> typed = orderEvents.withHeaders(Map.of("type", "paid", "note", "æøå, \"quoted\" {NULL}"));
+        typed.appendAll(List.of("x", "y"), value -> value);
+        try (Connection conn = tester.dataSource().getConnection()) {
+            typed.withHeaders(Map.of("note", "")).on(conn).append("5", "on a connection");
+        }
+        poll(RELAY_B);
+        Map<String, String> many = Map.of("traceparent", "00-abc", "type", "paid", "note", "æøå, \"quoted\" {NULL}");
+        assertThat(b.events).extracting(FeedEvent::headers).containsExactly(Map.of(), Map.of("traceparent", "00-abc", "type", "unknown"),
+            many, many, Map.of("traceparent", "00-abc", "type", "paid", "note", ""));
+
+        for (String bad : List.of("", "tidemark-event-id", "a\0b")) {
+            assertThatThrownBy(() -> orderEvents.withHeaders(Map.of(bad, "x")).append(null, "refused"))
+                .isInstanceOf(IllegalArgumentException.class);
+        }
+        List<String> collected = new ArrayList<>();
+        OrderEvents inATest = (_, event) -> collected.add(event);
+        inATest.withHeaders(Map.of("type", "paid")).append(null, "paid");
+        assertThat(collected).containsExactly("paid");
     }
 
     @Test

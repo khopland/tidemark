@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -41,6 +42,7 @@ class KafkaSinkTest {
             .asString(StandardCharsets.UTF_8).isEqualTo(first.id().toString());
         assertThat(record.headers().lastHeader(KafkaSink.POSITION_HEADER).value())
             .asString(StandardCharsets.UTF_8).isEqualTo("1");
+        assertThat(record.headers().lastHeader("traceparent").value()).asString(StandardCharsets.UTF_8).isEqualTo("00-order-1");
         assertThat(producer.history().get(1).key()).isNull();
 
         sink.close();
@@ -127,6 +129,6 @@ class KafkaSinkTest {
 
     private static FeedEvent<String> event(long position, String key, String value) {
         return new FeedEvent<>("order-events", position, UUID.randomUUID(), key, value, "text",
-            value.getBytes(StandardCharsets.UTF_8), APPENDED, APPENDED.plusSeconds(1));
+            value.getBytes(StandardCharsets.UTF_8), Map.of("traceparent", "00-" + key), APPENDED, APPENDED.plusSeconds(1));
     }
 }

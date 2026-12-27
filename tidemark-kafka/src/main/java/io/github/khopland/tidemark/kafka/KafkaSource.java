@@ -41,8 +41,8 @@ import org.slf4j.LoggerFactory;
  *         return KafkaSource.strings("orders", "kafka:9092");
  *     }
  *
- *     @Override public void onEntry(ConsumerRecord<String, String> record, FeedContext ctx) {
- *         ctx.push(OrdersHandler.class, record.key(), record.value());
+ *     @Override public void onEntry(ConsumerRecord<String, String> record, FeedContext ctx) throws SQLException {
+ *         storeOrder(ctx.connection(), record.key(), record.value()); // your SQL, which commits with the offset
  *     }
  * }
  * }</pre>
@@ -146,7 +146,7 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
         opened++;
     }
 
-    /** Closes the consumers once every engine that opened the source has closed it. */
+    /** Closes the consumers once all {@link io.github.khopland.tidemark.Feeds} that opened the source has closed it. */
     @Override
     public void close() {
         List<Reader<K, V>> closing;

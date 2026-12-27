@@ -259,6 +259,7 @@ class WebFeedImprovementsTest {
             // Forward read in pages of 2
             Page<PublishedEntry<OrderPayload>, Long> f1 = source.read("0", 0L, 2);
             assertThat(f1.entries()).extracting(e -> e.payload().orderId()).containsExactly("o1", "o2");
+            assertThat(f1.entries()).extracting(PublishedEntry::headers).containsExactly(Map.of(), Map.of("type", "paid"));
             assertThat(f1.next()).isEqualTo(2L);
             assertThat(f1.more()).isTrue();
             Page<PublishedEntry<OrderPayload>, Long> f2 = source.read("0", f1.next(), 2);
@@ -298,7 +299,7 @@ class WebFeedImprovementsTest {
     }
 
     private static FeedEvent<OrderPayload> event(long pos, String key, OrderPayload payload, Instant time) {
-        return new FeedEvent<>("orders", pos, UUID.randomUUID(), key, payload, "application/json", new byte[0], time, time);
+        return new FeedEvent<>("orders", pos, UUID.randomUUID(), key, payload, "application/json", new byte[0], pos == 1 ? Map.of() : Map.of("type", "paid"), time, time);
     }
 
     private static HttpServer startServer(com.sun.net.httpserver.HttpHandler handler) throws IOException {

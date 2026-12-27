@@ -14,6 +14,10 @@ The first version. It began as the feed modules of Varde, and differs from Varde
 - The SLF4J MDC keys are `feed`, `feed.partition` and `feed.replay`.
 - The Kafka headers are `tidemark-event-id` and `tidemark-event-position` instead of `varde-event-id` and `varde-event-position`,
   and a served Atom feed has another feed id. The ids of its entries stay.
+- `JdbcFeedSource` no longer skips rows of an identity column that commit out of order. It waits for the transactions that are writing
+  to the table, and refuses views and standbys, where it can't see them. `commitOrdered()` reads as before.
+- Events of published feeds have headers: `withHeaders(...)` for some, and `eventHeaders(...)` for all.
+- `feeds.health()` tells which feeds fail or are paused, by the health options that the feeds have.
 - The sources for RabbitMQ and SQS are left out.
 - Tasks of Varde can still commit with a page, and events with a task; see [docs/feeds.md](docs/feeds.md#with-varde).
 - The tables of Varde 0.3.0 are taken over with all that is in them; see [docs/feeds.md](docs/feeds.md#coming-from-varde).

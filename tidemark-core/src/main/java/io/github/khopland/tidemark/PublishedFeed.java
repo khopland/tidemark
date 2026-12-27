@@ -2,6 +2,7 @@ package io.github.khopland.tidemark;
 
 import java.sql.Connection;
 import java.util.Collection;
+import java.util.Map;
 import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
@@ -52,6 +53,16 @@ public interface PublishedFeed<E> {
 
     /** This feed, appending on {@code connection}, in its transaction, which the caller commits. */
     default PublishedFeed<E> on(Connection connection) {
+        return this;
+    }
+
+    /**
+     * This feed, appending events with these headers: what the application says about them beside the event itself, such as its
+     * type or a tenant. Sinks and formats find them in {@link FeedEvent#headers()}, and a Kafka topic gets them as headers of the
+     * record. They come on top of those that {@link Feeds.Builder#eventHeaders} gives every event, and replace one of the same name.
+     * Names that start with {@code tidemark-} are refused.
+     */
+    default PublishedFeed<E> withHeaders(Map<String, String> headers) {
         return this;
     }
 

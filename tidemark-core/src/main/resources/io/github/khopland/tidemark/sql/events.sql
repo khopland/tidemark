@@ -3,7 +3,7 @@
 SELECT f.trimmed_position, f.last_position, f.created_at, e.*
 FROM tidemark.feed f
 LEFT JOIN LATERAL (
-    SELECT e.position, e.event_id, e.event_key, e.content_type, e.payload, e.appended_at, e.published_at
+    SELECT e.position, e.event_id, e.event_key, e.content_type, e.payload, e.headers, e.appended_at, e.published_at
     FROM tidemark.feed_event e
     WHERE e.log = f.id AND e.position > :after::bigint AND e.position <= :upto::bigint
     ORDER BY e.position {{order}}

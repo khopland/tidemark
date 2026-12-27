@@ -11,7 +11,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -19,13 +21,14 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Appends to one published feed: to {@code connection} or {@code binding} if one is given, else to
- * whatever the caller is in.
+ * whatever the caller is in. The events get {@code headers} beside those that all events get.
  */
 record FeedPublisher<E>(
     FeedLogs logs,
     Class<?> feed,
     @Nullable Connection connection,
-    @Nullable TransactionBinding binding
+    @Nullable TransactionBinding binding,
+    Map<String, String> headers
 ) implements PublishedFeed<E> {
 
     /** Implements {@code feed}, an interface that extends {@link PublishedFeed}. */
@@ -37,7 +40,7 @@ record FeedPublisher<E>(
                     + "(...) a body that calls append(...), or remove it");
             }
         }
-        FeedPublisher<Object> publisher = new FeedPublisher<>(logs, feed, null, null);
+        FeedPublisher<Object> publisher = new FeedPublisher<>(logs, feed, null, null, Map.of());
         InvocationHandler handler = (proxy, method, args) -> {
             if (method.getDeclaringClass() == Object.class) {
                 return switch (method.getName()) {
@@ -62,7 +65,7 @@ record FeedPublisher<E>(
 
     @Override
     public void append(@Nullable String key, E event) {
-        logs.append(connection, binding, feed, Collections.singletonList(key), List.of(event));
+        logs.append(connection, binding, feed, headers, Collections.singletonList(key), List.of(event));
     }
 
     @Override
@@ -70,18 +73,25 @@ record FeedPublisher<E>(
         if (!events.isEmpty()) {
             List<@Nullable String> keys = new ArrayList<>(events.size());
             events.forEach(event -> keys.add(key.apply(event)));
-            logs.append(connection, binding, feed, keys, List.copyOf(events));
+            logs.append(connection, binding, feed, headers, keys, List.copyOf(events));
         }
     }
 
     @Override
     public PublishedFeed<E> on(Connection connection) {
-        return new FeedPublisher<>(logs, feed, Objects.requireNonNull(connection, "connection"), null);
+        return new FeedPublisher<>(logs, feed, Objects.requireNonNull(connection, "connection"), null, headers);
     }
 
     @Override
     public PublishedFeed<E> in(TransactionBinding binding) {
-        return new FeedPublisher<>(logs, feed, null, Objects.requireNonNull(binding, "binding"));
+        return new FeedPublisher<>(logs, feed, null, Objects.requireNonNull(binding, "binding"), headers);
+    }
+
+    @Override
+    public PublishedFeed<E> withHeaders(Map<String, String> headers) {
+        Map<String, String> all = new LinkedHashMap<>(this.headers);
+        all.putAll(headers);
+        return new FeedPublisher<>(logs, feed, connection, binding, all);
     }
 
     @Override

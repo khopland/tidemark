@@ -1,6 +1,8 @@
 package io.github.khopland.tidemark;
 
+import java.sql.Array;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -8,11 +10,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
 
@@ -358,17 +362,20 @@ final class FeedStore {
 
     /** An event as stored. */
     @SuppressWarnings("ArrayRecordComponent")
-    record Event(long position, UUID id, @Nullable String key, String contentType, byte[] payload, Instant appendedAt,
-                 Instant publishedAt) {}
+    record Event(long position, UUID id, @Nullable String key, String contentType, byte[] payload, Map<String, String> headers,
+                 Instant appendedAt, Instant publishedAt) {}
 
     /** Events, with the state their log was in. */
     record Events(long trimmed, long last, Instant createdAt, List<Event> rows) {}
 
-    /** Appends events in {@code conn}'s transaction, or in one of their own if it is null. */
-    void append(@Nullable Connection conn, long log, String contentType, List<@Nullable String> keys, List<byte[]> payloads) {
+    /** Appends events, all with the same headers, in {@code conn}'s transaction, or in one of their own if it is null. */
+    void append(
+        @Nullable Connection conn, long log, String contentType, Map<String, String> headers, List<@Nullable String> keys, List<byte[]> payloads
+    ) {
         Db.Call call = (keys.size() == 1 ? db.sql(EVENT_APPEND).set("id", UUID.randomUUID().toString()).set("key", keys.getFirst()).set("payload", payloads.getFirst())
             : db.sql(EVENT_APPEND_ALL).column("keys", keys, key -> key).column("payloads", payloads, payload -> payload))
-            .set("log", log).set("content_type", contentType);
+            .set("log", log).set("content_type", contentType).set("headers", headers.isEmpty() ? null
+                : headers.entrySet().stream().flatMap(header -> Stream.of(header.getKey(), header.getValue())).toList());
         if (conn == null) {
             update("append to a published feed", call);
             return;
@@ -407,7 +414,7 @@ final class FeedStore {
                         long position = rs.getLong("position");
                         if (!rs.wasNull()) {
                             rows.add(new Event(position, rs.getObject("event_id", UUID.class), rs.getString("event_key"),
-                                rs.getString("content_type"), rs.getBytes("payload"), Db.time(rs, "appended_at"),
+                                rs.getString("content_type"), rs.getBytes("payload"), headers(rs), Db.time(rs, "appended_at"),
                                 Db.time(rs, "published_at")));
                         }
                         return new Events(rs.getLong("trimmed_position"), rs.getLong("last_position"),
@@ -422,6 +429,20 @@ final class FeedStore {
                 }
             }
         });
+    }
+
+    /** In the order they were given, so that a document with them is the same on every node. */
+    private static Map<String, String> headers(ResultSet rs) throws SQLException {
+        Array column = rs.getArray("headers");
+        if (column == null) {
+            return Map.of();
+        }
+        String[] stored = (String[]) column.getArray();
+        Map<String, String> headers = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < stored.length; i += 2) {
+            headers.put(stored[i], stored[i + 1]);
+        }
+        return headers;
     }
 
     /** The position before the first event published at or after {@code time}, or the last position. */

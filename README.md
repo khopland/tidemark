@@ -29,10 +29,12 @@ public class ReleasesFeed implements FeedHandler<FeedItem> {
 
     @Override
     public void onEntry(FeedItem release, FeedContext ctx) throws SQLException {
-        try (PreparedStatement insert = ctx.connection().prepareStatement("INSERT INTO releases (id, title) VALUES (?, ?)")) {
+        try (PreparedStatement insert = ctx.connection().prepareStatement("""
+                INSERT INTO releases (id, title) VALUES (?, ?)
+                ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title""")) {
             insert.setString(1, release.id());
             insert.setString(2, release.title());
-            insert.executeUpdate(); // commits together with the position
+            insert.executeUpdate(); // commits together with the position. A release that is edited comes again
         }
     }
 }
@@ -56,6 +58,7 @@ A source with partitions, such as a Kafka topic, is spread over the nodes: each 
 feeds.feed("releases").status();                                   // on any node
 feeds.feed("releases").pause("they are moving servers", "kari");
 feeds.feed("releases").seek(Position.BEGINNING);
+feeds.health();                                                    // what fails or is paused, for a health check
 ```
 
 ## Modules

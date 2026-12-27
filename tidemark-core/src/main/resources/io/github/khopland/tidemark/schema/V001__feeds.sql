@@ -77,4 +77,8 @@ ALTER TABLE tidemark.feed
     ADD COLUMN IF NOT EXISTS leased_until timestamptz, -- when another node may take it
     ADD COLUMN IF NOT EXISTS next_poll_at timestamptz; -- null while it is read, unless somebody asked for another poll
 
+-- What the application says about an event beside the event itself, such as a trace id: names and values in turn
+ALTER TABLE tidemark.feed_event
+    ADD COLUMN IF NOT EXISTS headers text[];
+
 INSERT INTO tidemark.feed_schema_version (version) VALUES (1) ON CONFLICT DO NOTHING;

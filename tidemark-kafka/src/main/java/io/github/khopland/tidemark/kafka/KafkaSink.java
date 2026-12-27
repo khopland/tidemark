@@ -31,10 +31,10 @@ import org.jspecify.annotations.Nullable;
  * }</pre>
  *
  * <p>A record's key is the event's key, so Kafka keeps one key's events in one partition, in order. Its
- * value is the event as the engine's payload codec wrote it (JSON with the Spring Boot starter) unless
+ * value is the event as the {@link io.github.khopland.tidemark.EventCodecs} of the feeds wrote it unless
  * {@link #value} says otherwise, and its timestamp is when the event was appended. The headers
  * {@value #EVENT_ID_HEADER} and {@value #POSITION_HEADER} hold {@link FeedEvent#id()} and
- * {@link FeedEvent#position()} as text.
+ * {@link FeedEvent#position()} as text, and those of {@link FeedEvent#headers()} come along.
  *
  * <p>Delivery is at least once: after a failure or a crash, events Kafka already has can be sent again.
  * Consumers that mind drop repeats by event id, and then see each key's events in order. For that the sink
@@ -81,8 +81,8 @@ public final class KafkaSink<E> implements FeedSink<E> {
     }
 
     /**
-     * This sink writing record values this way, for consumers that expect something else than the engine's payload
-     * codec writes: another format, or plain JSON when the codec compresses or encrypts.
+     * This sink writing record values this way, for consumers that expect something else than the
+     * event codec writes: another format, or plain JSON when the codec compresses or encrypts.
      */
     public KafkaSink<E> value(Function<FeedEvent<E>, byte[]> value) {
         return new KafkaSink<>(topic, producers, ownsProducer, value);
@@ -101,6 +101,7 @@ public final class KafkaSink<E> implements FeedSink<E> {
                 }
                 ProducerRecord<String, byte[]> record = new ProducerRecord<>(
                     topic, null, event.appendedAt().toEpochMilli(), event.key(), value.apply(event));
+                event.headers().forEach((name, header) -> record.headers().add(name, header.getBytes(StandardCharsets.UTF_8)));
                 record.headers()
                     .add(EVENT_ID_HEADER, event.id().toString().getBytes(StandardCharsets.UTF_8))
                     .add(POSITION_HEADER, Long.toString(event.position()).getBytes(StandardCharsets.UTF_8));

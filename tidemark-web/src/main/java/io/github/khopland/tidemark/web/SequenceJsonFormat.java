@@ -33,6 +33,6 @@ public record SequenceJsonFormat<E>(JsonMapper mapper) implements FeedFormat<E> 
     public byte[] render(FeedPage<E> page) {
         return mapper.writeValueAsBytes(new Document<>(page.feed(), page.trimmed(), page.last(), page.more(), page.atPosition(),
             page.events().stream().map(event -> new PublishedEntry<>(event.position(), event.id(), event.key(), event.value(),
-                event.appendedAt(), event.publishedAt())).toList()));
+                event.headers(), event.appendedAt(), event.publishedAt())).toList()));
     }
 }
