@@ -11,6 +11,7 @@ How several nodes share the reading of feeds, with nothing but Postgres between 
 - **`feed_event`** has the events of published feeds. An event commits without a position, and the first reader after that
   gives it the next one, so a reader that has passed a position can't miss an event that commits later. Its headers
   are names and values in turn, in an array.
+- **`feed_dead_letter`** has the entries that were passed by: not the entries, but between which cursors to find them again.
 - **`feed_schema_version`** says which scripts have run.
 
 There are no functions or triggers. Every statement is a file in `tidemark-core/src/main/resources/.../sql`.
@@ -69,6 +70,10 @@ sends to *other* systems can always be sent twice, and must be repeatable.
 | Postgres is gone | Turns try to give back for as long as their lease lasts. After that the lease has run out |
 | The answer to a commit is lost | The turn counts as failed. The next one reads the position, and so goes on after the page |
 | An asynchronous standby takes over without the last commits | Positions and what the pages wrote are gone together, and read again |
+
+An entry that is passed by gets a row in `feed_dead_letter` in the transaction that moves on, so neither is there without the
+other. A retry deletes that row first, in the transaction of the handler. So of several at once, one handles the entry and the
+others find that it is gone. It moves nothing, and needs no lease.
 
 ## Waking up
 

@@ -314,6 +314,50 @@ public final class Feed<E> {
         return checkLength(codec.encode(cursor));
     }
 
+    /** The cursor after an entry, of a source that is {@link Bounded}. */
+    <C> String after(String partition, E entry) {
+        return encode(this.<C>cursorSource().cursors(), this.<Bounded<E, C>>source(Bounded.class).after(partition, entry));
+    }
+
+    /**
+     * Reads the entry that ends at a cursor again.
+     *
+     * @param before where to read forward from, or null to read backward
+     */
+    <C> E find(String partition, @Nullable String before, String cursor) throws Exception {
+        CursorSource<E, C> cursors = cursorSource();
+        Bounded<E, C> order = source(Bounded.class);
+        C end = cursors.cursors().decode(cursor);
+        if (before == null) {
+            for (E entry : this.<ReverseCursorSource<E, C>>source(ReverseCursorSource.class).readBackward(partition, end, 1).entries()) {
+                if (order.compare(partition, order.after(partition, entry), end) == 0) {
+                    return entry;
+                }
+            }
+            throw gone(partition, cursor);
+        }
+        C at = cursors.cursors().decode(before);
+        while (true) {
+            Page<E, C> page = cursors.read(partition, at, options.pageSize());
+            for (E entry : page.entries()) {
+                int past = order.compare(partition, order.after(partition, entry), end);
+                if (past == 0) {
+                    return entry;
+                } else if (past > 0) {
+                    throw gone(partition, cursor);
+                }
+            }
+            if (!page.more() || order.compare(partition, page.next(), at) <= 0 || order.compare(partition, page.next(), end) >= 0) {
+                throw gone(partition, cursor);
+            }
+            at = page.next();
+        }
+    }
+
+    private FeedException gone(String partition, String cursor) {
+        return new FeedException("The source of " + name + "/" + partition + " no longer has the entry that ends at " + cursor);
+    }
+
     private static String checkLength(String cursor) {
         if (cursor.length() > CursorCodec.MAX_LENGTH) {
             throw new IllegalArgumentException(
@@ -375,8 +419,12 @@ public final class Feed<E> {
     /**
      * The status of feeds in these rows, of which the first of a feed is its own. It asks the sources for the lags, a few
      * at once, and leaves out those of one that takes too long.
+     *
+     * @param deadLetters how many a feed has, if any
      */
-    static List<FeedStatus> statuses(Collection<? extends Feed<?>> feeds, List<FeedRow> rows, Duration lagTimeout) {
+    static List<FeedStatus> statuses(
+        Collection<? extends Feed<?>> feeds, List<FeedRow> rows, Map<String, Long> deadLetters, Duration lagTimeout
+    ) {
         Map<String, List<FeedRow>> byFeed = rows.stream().collect(Collectors.groupingBy(FeedRow::feed));
         Map<Long, Long> lags = new ConcurrentHashMap<>();
         long end = System.nanoTime() + lagTimeout.toNanos();
@@ -395,15 +443,16 @@ public final class Feed<E> {
         } finally {
             threads.shutdownNow();
         }
-        return feeds.stream().map(feed -> feed.status(byFeed.getOrDefault(feed.name(), List.of()), lags)).toList();
+        return feeds.stream().map(feed ->
+            feed.status(byFeed.getOrDefault(feed.name(), List.of()), lags, deadLetters.getOrDefault(feed.name(), 0L))).toList();
     }
 
-    FeedStatus status(List<FeedRow> rows, Map<Long, Long> lags) {
+    FeedStatus status(List<FeedRow> rows, Map<Long, Long> lags, long deadLetters) {
         FeedRow self = rows.isEmpty() ? null : rows.getFirst();
         Instant pausedAt = self != null ? self.pausedAt() : null;
         return new FeedStatus(name, pausedAt != null, pausedAt, self != null ? self.pausedReason() : null,
             self != null ? self.pausedBy() : null, direction, deduplicates(),
-            rows.stream().filter(FeedRow::isPartition).map(row -> row.status(lags.get(row.id()))).toList());
+            rows.stream().filter(FeedRow::isPartition).map(row -> row.status(lags.get(row.id()))).toList(), deadLetters);
     }
 
     /** How many entries come after {@code cursor}, or null if the source doesn't tell. */

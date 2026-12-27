@@ -1,11 +1,14 @@
 package io.github.khopland.tidemark;
 
 import io.github.khopland.tidemark.source.ReverseCursorSource;
+import java.sql.SQLException;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Operates one feed: pausing, seeking, replaying, peeking, and reading its status and history. Get it from
@@ -22,6 +25,9 @@ import org.jspecify.annotations.Nullable;
  * @param <E> feed entry type
  */
 public final class FeedClient<E> {
+
+    private static final int MAX_RETRIES = 10_000;
+    private static final Logger log = LoggerFactory.getLogger(FeedClient.class);
 
     private final Feed<E> feed;
     private final Feeds.Running feeds;
@@ -96,8 +102,8 @@ public final class FeedClient<E> {
     }
 
     /**
-     * Goes on from {@code to}. {@link Position#BEGINNING} also forgets the deduplication keys, so what is read again is
-     * handled again. A {@link FeedDirection#BACKWARD_THEN_FORWARD} feed reads forward from there, without finishing its
+     * Goes on from {@code to}. {@link Position#BEGINNING} also forgets the deduplication keys and the dead letters, so
+     * what is read again is handled again. A {@link FeedDirection#BACKWARD_THEN_FORWARD} feed reads forward from there, without finishing its
      * backward scan; {@link FeedDirection#BACKWARD} reads later bursts down to it.
      */
     public void seek(Position to) {
@@ -105,7 +111,7 @@ public final class FeedClient<E> {
     }
 
     /**
-     * Starts over as if new: forgets the deduplication keys, calls {@link FeedHandler#onReset(String)}, and resumes what is
+     * Starts over as if new: forgets the deduplication keys and the dead letters, calls {@link FeedHandler#onReset(String)}, and resumes what is
      * paused, each partition too when the whole feed is reset.
      */
     public void reset() {
@@ -147,6 +153,71 @@ public final class FeedClient<E> {
         }
         store.allowSkips(feed.name(), count);
         pollNow();
+    }
+
+    /**
+     * The entries that were passed by, newest first: those that failed under {@link PoisonPolicy#DEAD_LETTER}, or that
+     * {@link #skipFailing()} let go. To look at the entry of one, {@linkplain #peekBackward peek backward} from its cursor.
+     */
+    public List<DeadLetter> deadLetters(int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1, not " + limit);
+        }
+        return store.deadLetters(feed.name(), partition, null, limit).stream().map(FeedStore.Letter::letter).toList();
+    }
+
+    /**
+     * Reads the entry of a dead letter again and handles it, without moving the feed. It goes through the filter and the
+     * deduplication like any other. The dead letter is gone once that has committed. It is handled after entries that came
+     * later, so mind that if their order matters.
+     *
+     * @return false if there is no such dead letter
+     * @throws FeedException if it fails again, or the source no longer has the entry. The dead letter stays
+     */
+    public boolean retryDeadLetter(long id) {
+        List<FeedStore.Letter> found = store.deadLetters(feed.name(), partition, id, 1);
+        if (found.isEmpty()) {
+            return false;
+        }
+        DeadLetter letter = found.getFirst().letter();
+        if (!letter.retryable()) {
+            throw new IllegalStateException("The entry of dead letter " + id + " can't be read again: " + feed.source().description()
+                + " is a queue, or doesn't tell the positions of its entries");
+        }
+        try {
+            return feeds.poller().retry(feed, found.getFirst());
+        } catch (Exception e) {
+            throw new FeedException("Failed to handle dead letter " + id + " of " + feed.name(), e);
+        }
+    }
+
+    /**
+     * Retries the dead letters there are, up to 10,000 of them, oldest first. Those that fail again stay, with their new error.
+     *
+     * @return how many were handled
+     */
+    public int retryDeadLetters() {
+        int handled = 0;
+        for (DeadLetter letter : deadLetters(MAX_RETRIES).reversed()) {
+            try {
+                handled += letter.retryable() && retryDeadLetter(letter.id()) ? 1 : 0;
+            } catch (FeedException e) {
+                log.warn("Dead letter {} of feed {} failed again", letter.id(), feed.name(), e);
+            }
+            if (Thread.currentThread().isInterrupted()) {
+                break;
+            }
+        }
+        return handled;
+    }
+
+    /** Forgets a dead letter. False if there is none of that id. */
+    public boolean discardDeadLetter(long id) {
+        try {
+            return store.takeDeadLetter(null, feed.name(), id);
+        } catch (SQLException e) {
+            throw new FeedException("Failed to discard dead letter " + id + " of " + feed.name(), e);
+        }
     }
 
     /**
@@ -227,7 +298,8 @@ public final class FeedClient<E> {
 
     /** The feed and its partitions as they are now. A lag that the source takes more than five seconds to tell is unknown. */
     public FeedStatus status() {
-        return Feed.statuses(List.of(feed), store.rows(List.of(feed.name())), Feed.LAG_TIMEOUT).getFirst();
+        List<String> name = List.of(feed.name());
+        return Feed.statuses(List.of(feed), store.rows(name), store.countDeadLetters(name), Feed.LAG_TIMEOUT).getFirst();
     }
 
     /** The latest of the last 100 actions on this feed, newest first. */

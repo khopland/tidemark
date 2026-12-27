@@ -70,6 +70,25 @@ SQL to `ctx.beforeCommit(conn -> ...)`. `ctx.afterCommit(...)` runs something on
 While `onEntry`, `onPage`, or `onDeadLetter` runs, the SLF4J MDC has `feed` and `feed.partition`, and `feed.replay` with the
 id of the replay if it is one.
 
+### Dead letters
+
+An entry that is passed by, under `PoisonPolicy.DEAD_LETTER` or after `skipFailing`, is noted in the database with its position
+and its error, in the transaction that moves on. Handle it once a fix is deployed:
+
+```java
+FeedClient<Order> orders = feeds.of(OrdersFeed.class);
+orders.deadLetters(100);          // newest first
+orders.peekBackward(Position.cursor(letter.cursor()), 1); // what the entry is, if the source can read backward
+orders.retryDeadLetter(letter.id());
+orders.retryDeadLetters();        // all of them, oldest first. Those that fail again stay
+orders.discardDeadLetter(letter.id());
+```
+
+A retry reads the entry from the source again, so the source must still have it and be `Bounded`: tables, Kafka, published feeds,
+`LogSource` and `WebFeedSource` are, and `letter.retryable()` says so for each. Messages of an `AckSource` are listed too, but
+only their broker can give them again. The entry is handled after those that came later, so check for that if the order matters. Dead letters are
+kept for 90 days, or until the feed is reset or sought to the beginning, when everything is read again.
+
 ### What a handler can count on
 
 - One node reads a partition at a time. If a node dies, another goes on when its lease has run out (`lease`, 30 seconds).
@@ -211,6 +230,7 @@ feeds.of(ReleasesFeed.class).partition("eu").seek(Position.at(yesterday));
 ```
 
 - **Control:** `pause` (with a reason), `resume`, `pollNow`, `complete`, `reset`, `clearDeduplicationKeys`, `skipFailing`
+- **Passed by:** `deadLetters`, `retryDeadLetter`, `retryDeadLetters`, `discardDeadLetter`; see [dead letters](#dead-letters)
 - **Position:** `seek(Position)`, where a position is `Position.BEGINNING`, `CURRENT`, `LATEST`, `Position.at(time)` or
   `Position.cursor(text)`
 - **Look without moving:** `peek`, `peekBackward`, `status`, `history` (the latest 100 actions)
@@ -376,6 +396,11 @@ is never missed.
 
 Events are deleted when their retention is over, even if a sink has not sent them. That sink then stops with an error
 instead of skipping them; `seek(Position.BEGINNING)` lets it go on with the oldest event left.
+
+With `keepUntilSent(true)`, events that are too old stay until every sink has sent them, so a sink that is down for longer than
+the retention loses nothing. The table then grows until the sink is back, or you `complete()` its feed, so watch its lag. If
+several applications on the same database publish the feed, set it in each: one without sinks deletes nothing and leaves that to
+those that have them.
 
 ## Testing
 

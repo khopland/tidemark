@@ -7,6 +7,7 @@
     {"type": "io.github.khopland.tidemark.FeedHealth", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.tidemark.FeedHealth$Problem", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.tidemark.FeedHistoryEntry", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
+    {"type": "io.github.khopland.tidemark.DeadLetter", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.tidemark.ReplayStatus", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.tidemark.PeekPage", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true}
   ],

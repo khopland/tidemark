@@ -37,7 +37,8 @@ public final class FeedAdmin {
      * to tell them are unknown.
      */
     public List<FeedStatus> statuses() {
-        return Feed.statuses(feeds.feeds(), store.rows(feeds.feeds().stream().map(Feed::name).toList()), Feed.LAG_TIMEOUT);
+        List<String> names = feeds.feeds().stream().map(Feed::name).toList();
+        return Feed.statuses(feeds.feeds(), store.rows(names), store.countDeadLetters(names), Feed.LAG_TIMEOUT);
     }
 
     /**

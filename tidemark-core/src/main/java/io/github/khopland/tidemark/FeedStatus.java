@@ -10,6 +10,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @param paused       the whole feed is paused
  * @param deduplicated the handler gives entries a {@link FeedHandler#dedupKey}
+ * @param deadLetters  how many {@link FeedClient#deadLetters dead letters} there are
  */
 public record FeedStatus(
     String feed,
@@ -19,5 +20,6 @@ public record FeedStatus(
     @Nullable String pausedBy,
     FeedDirection direction,
     boolean deduplicated,
-    List<PartitionStatus> partitions
+    List<PartitionStatus> partitions,
+    long deadLetters
 ) {}

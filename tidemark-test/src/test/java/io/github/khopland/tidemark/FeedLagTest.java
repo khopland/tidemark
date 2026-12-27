@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.stream.Stream;
 
@@ -31,12 +32,13 @@ class FeedLagTest {
         Feed<String> up = feed("up", cursor -> 10 - cursor);
         List<FeedRow> rows = Stream.of(row(1, "down", ""), row(2, "down", "a"), row(3, "down", "b"), row(4, "up", ""), row(5, "up", "a")).toList();
 
-        List<FeedStatus> statuses = Feed.statuses(List.of(down, up), rows, Duration.ofMillis(300));
+        List<FeedStatus> statuses = Feed.statuses(List.of(down, up), rows, Map.of("up", 2L), Duration.ofMillis(300));
 
         assertThat(statuses).extracting(FeedStatus::feed).containsExactly("down", "up");
         assertThat(statuses.getFirst().partitions()).extracting(PartitionStatus::partition).containsExactly("a", "b");
         assertThat(statuses.getFirst().partitions()).extracting(PartitionStatus::lag).containsOnlyNulls();
         assertThat(statuses.getLast().partitions()).extracting(PartitionStatus::lag).containsExactly(3L);
+        assertThat(statuses).extracting(FeedStatus::deadLetters).containsExactly(0L, 2L);
     }
 
     @FunctionalInterface

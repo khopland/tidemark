@@ -79,8 +79,9 @@ final class FeedKeeper {
             }
             attempt("start reading some partitions", this::createAll);
             attempt("delete old events of published feeds", logs::deleteOldEvents);
-            attempt("delete old deduplication keys and replays", () -> {
+            attempt("delete old deduplication keys, replays and dead letters", () -> {
                 store.pruneReplays();
+                store.pruneDeadLetters();
                 feeds.forEach(this::pruneKeys);
             });
         }
