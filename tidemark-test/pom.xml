@@ -86,6 +86,13 @@
       <artifactId>jackson-databind</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- For WithVardeTest: released, so that neither library waits for the other -->
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-core</artifactId>
+      <version>${varde.version}</version>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-simple</artifactId>

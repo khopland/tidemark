@@ -340,6 +340,36 @@ void storesOrders() {
 `advanceClock` lets time pass, and `node` starts another node on the same database. `CursorSourceTck` and `AckSourceTck` test a
 source of your own.
 
+## With Varde
+
+[Varde](https://github.com/khopland/varde) is a task queue in Postgres. Neither library knows the other, but both take a
+connection, so a task can be stored with a page, and an event with a task. They have to use the same database.
+
+**A feed that pushes tasks.** The tasks commit with the page and its position. If the page fails, they are gone too, so no
+entry is left without its task, and none gets two:
+
+```java
+@Override
+public void onEntry(Release release, FeedContext ctx) throws SQLException {
+    Varde.Pusher tasks = varde.on(ctx.connection());
+    tasks.push(TaskDraft.of(ImportRelease.class, release.id(), release));
+    ctx.afterCommit(tasks::afterCommit);   // wakes the workers; without it, they find the task at their next poll
+}
+```
+
+**A task that appends an event.** The event is stored if, and only if, the task completes:
+
+```java
+@Override
+public Decision handle(Task<Order> task) {
+    ship(task.payload());
+    task.onCommit(conn -> orderEvents.on(conn).append(task.identifier(), new OrderShipped(task.identifier())));
+    return Decision.success();
+}
+```
+
+`WithVardeTest` runs both against Varde 0.3.0.
+
 ## Coming from Varde
 
 The feeds were a module of Varde up to 0.3.0. Set `schema("varde")`, or the schema that Varde had, and `start()` takes over the
@@ -348,3 +378,25 @@ tables with all positions, deduplication keys, events, pauses and replays. The n
 
 Nodes with Varde 0.3.0 can go on reading while you deploy: each page is still committed once. They may log `cached plan must not
 change result type` once for a connection, and try again.
+
+In your code:
+
+| Varde 0.3.0 | Tidemark |
+|---|---|
+| `varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-test` | `tidemark-core`, `tidemark-web`, `tidemark-kafka`, `tidemark-test`, in the group `io.github.khopland.tidemark` |
+| `varde-feed-rabbitmq`, `varde-feed-sqs` | Gone. Implement `AckSource`, or consume the queue with its own client and push a task with a deduplication key for each message |
+| `io.github.khopland.varde.feed.*` | `io.github.khopland.tidemark.*` |
+| `VardeFeeds.builder()`, in `Varde.Builder.configure` | `Feeds.builder(dataSource)`, which you start and close yourself |
+| `ctx.push(...)`, `orderEvents.from(task)` | As [above](#with-varde) |
+| `retryPolicy(...)` | `retryBackoff(first, max)` |
+| `varde.feed.*` properties, meters, the health indicator, `/varde/admin/feeds` and the dashboard's page | Nothing yet: use `Feeds.Builder`, a `FeedObserver` and `Feeds.feed(name)` |
+| MDC keys `varde.feed`, `varde.partition`, `varde.replay` | `feed`, `feed.partition`, `feed.replay` |
+| `tester.drain("feed.releases")` in tests | `FeedTester`, or `feeds.readDue("releases")` |
+
+**Afterwards, clean up.** The feeds of Varde 0.3.0 were topics named `feed.<name>`, and their last tasks are still queued. No node
+has a handler for them, so Varde's `health()` says so. Once no node runs 0.3.0, and you won't go back to it, remove them:
+
+```java
+admin.tasks(Selector.builder("feed.releases").limit(1_000).build()).cancel();
+admin.topic("feed.releases").delete();
+```

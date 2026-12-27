@@ -15,4 +15,5 @@ The first version. It began as the feed modules of Varde, and differs from Varde
 - The Kafka headers are `tidemark-event-id` and `tidemark-event-position` instead of `varde-event-id` and `varde-event-position`,
   and a served Atom feed has another feed id. The ids of its entries stay.
 - The sources for RabbitMQ and SQS are left out.
+- Tasks of Varde can still commit with a page, and events with a task; see [docs/feeds.md](docs/feeds.md#with-varde).
 - The tables of Varde 0.3.0 are taken over with all that is in them; see [docs/feeds.md](docs/feeds.md#coming-from-varde).
