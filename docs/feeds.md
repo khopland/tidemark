@@ -1,16 +1,13 @@
-# Feeds (`varde-feed`)
+# Feeds
 
-> **Experimental.** The API and behaviour of the feed modules may change in any release; see
-> [experimental modules](../README.md#experimental-modules).
-
-Varde can read an external stream or queue, and [publish feeds of your own](#publishing-a-feed).
+Read an external stream or queue on several nodes, or [publish feeds of your own](#publishing-a-feed).
+[design.md](design.md) says how the nodes share the work.
 
 ## Reading a feed
 
-A feed's position is stored in Postgres and moves in the same transaction as your writes and pushes.
+A feed's position is stored in Postgres and moves in the same transaction as what your handler writes.
 
 ```java
-@Component
 public class ReleasesFeed implements FeedHandler<FeedItem> {
     @Override
     public FeedSource source() {
@@ -23,53 +20,66 @@ public class ReleasesFeed implements FeedHandler<FeedItem> {
     }
 
     @Override
-    public void onEntry(FeedItem item, FeedContext ctx) {
-        ctx.push(ReleasesHandler.class, item.id(), item.title());
+    public void onEntry(FeedItem item, FeedContext ctx) throws SQLException {
+        try (PreparedStatement insert = ctx.connection().prepareStatement("INSERT INTO releases (id, title) VALUES (?, ?)")) {
+            insert.setString(1, item.id());
+            insert.setString(2, item.title());
+            insert.executeUpdate();
+        }
     }
 }
+
+Feeds feeds = Feeds.builder(dataSource).handler(new ReleasesFeed()).build();
+feeds.start();
 ```
 
-The starter registers `FeedHandler` beans and gives you a `VardeFeeds` bean. Without Spring:
+Run the same on every node, and `close()` the feeds when it stops. The name of the class, here `releases`, is the name of the
+feed, which its position is stored under. Give it another with `@FeedName`, for example before you rename the class.
 
-```java
-VardeFeeds feeds = VardeFeeds.of(new ReleasesFeed());
-Varde varde = Varde.builder(dataSource).configure(feeds).handler(new ReleasesHandler()).build();
-```
+`start()` creates the tables, in the schema `feedmark` unless you set `schema(...)`. To do that with a tool of your own, set
+`migrateSchema(false)` and run what `FeedSchema.scripts(schema)` returns.
 
 ## The handler
 
 | Method | Purpose |
 |---|---|
 | `source()` | What to read; call `.map(...)` on a `CursorSource` or `AckSource` to transform entries without losing source capabilities |
-| `onEntry`, `onPage` | Handle one entry or a whole page, with `ctx.connection()` for SQL and `ctx.push(...)` or `ctx.add(draft)` for tasks |
+| `onEntry`, `onPage` | Handle one entry or a whole page, with `ctx.connection()` for SQL in the transaction of the page |
 | `accept`, `filterPage` | Drop entries in memory before database work; override `filterPage` when filtering needs the whole page at once |
 | `dedupKey` | Skip entries already seen, either permanently across pages (`DedupScope.PERSISTENT`, default, kept for `dedupRetention`) or per backward pass (`DedupScope.RUN`, crash-safe in Postgres and cleared when the pass completes) |
 | `direction` | `FORWARD` (default), `FORWARD_ONCE`, `BACKWARD` (continuous: each poll scans newest-to-oldest down to the previous high-water mark), `BACKWARD_ONCE` (one-shot backward pass), or `BACKWARD_THEN_FORWARD`; backward modes need a `ReverseCursorSource` |
 | `stopWhen` | End the pass at the first matching entry |
 | `onDeadLetter` | Handle a skipped poison entry on a `CursorSource` inside the commit transaction, after its savepoint rolls back |
-| `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying. A poll that a [shutdown](tasks.md#shutdowns-and-outages) interrupts is no failure |
-| `configure` | `pageSize` (500), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryPolicy` |
+| `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying. A poll that a shutdown interrupts is no failure |
+| `configure` | `pageSize` (500), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryBackoff` (1 s, doubling up to 5 min) |
 
-A page is one transaction. The tasks it pushes go to Postgres together when the handler is done with it, and a partition
+A page is one transaction, and a partition
 reads on, page after page, until it has caught up. Larger pages are faster, but set a smaller `pageSize` if the handler is
 slow, so that transactions stay short, or if the API behind an `HttpApiSource` refuses to give 500 entries. If the handler fails and the feed can reject entries
-(`PoisonPolicy.DEAD_LETTER`, an `AckSource`, or after `skipFailing`), Varde runs the page again in halves until the failing
+(`PoisonPolicy.DEAD_LETTER`, an `AckSource`, or after `skipFailing`), the page is run again in halves until the failing
 entries are alone. The handler then sees good entries more than once, but what it wrote for them is committed once, so keep
 anything else it does repeatable.
 
-While `onEntry`, `onPage`, or `onDeadLetter` runs, Varde sets SLF4J MDC keys `varde.feed` and `varde.partition`, plus
-`varde.replay` with the replay id during a replay poll, and restores the previous values afterward.
+A handler that calls `ctx.connection()` holds a connection from then on. To hold none while it does something slow, leave the
+SQL to `ctx.beforeCommit(conn -> ...)`. `ctx.afterCommit(...)` runs something once the page has committed, if the node lives.
+
+While `onEntry`, `onPage`, or `onDeadLetter` runs, the SLF4J MDC has `feed` and `feed.partition`, and `feed.replay` with the
+id of the replay if it is one.
+
+### What a handler can count on
+
+- One node reads a partition at a time. If a node dies, another goes on when its lease has run out (`lease`, 30 seconds).
+- What it writes on `ctx.connection()` commits exactly once, together with the position.
+- What it does elsewhere may happen again: the page may be rolled back after it. Make it repeatable.
 
 ## Sources
 
 | Module | Sources |
 |---|---|
-| `varde-feed` | `JdbcFeedSource` (a database table), `PartitionedSource` (partitions that come and go, each with a source of its own) |
-| `varde-feed-web` | `WebFeedSource` (Atom, RSS and JSON Feed), `AtomArchiveSource` (RFC 5005 archives), `PublishedFeedSource` (another Varde's published feed), `LogSource` (NDJSON and JSON text sequences, in a file or over HTTP), `SseSource` (server-sent events) and `HttpApiSource` (any HTTP API) |
-| `varde-feed-kafka` | `KafkaSource` |
-| `varde-feed-rabbitmq` | `RabbitMqSource` |
-| `varde-feed-sqs` | `SqsSource` |
-| `varde-feed-test` | `MemoryFeed`, `MemoryQueue`, `MemoryPubSub` and test kits for your own sources |
+| `feedmark-core` | `JdbcFeedSource` (a database table), `PartitionedSource` (partitions that come and go, each with a source of its own) |
+| `feedmark-web` | `WebFeedSource` (Atom, RSS and JSON Feed), `AtomArchiveSource` (RFC 5005 archives), `PublishedFeedSource` (what another application publishes with this library), `LogSource` (NDJSON and JSON text sequences, in a file or over HTTP), `SseSource` (server-sent events) and `HttpApiSource` (any HTTP API) |
+| `feedmark-kafka` | `KafkaSource` |
+| `feedmark-test` | `MemoryFeed`, `MemoryQueue`, `MemoryPubSub` and test kits for your own sources |
 
 Write your own by implementing one of these:
 
@@ -79,16 +89,13 @@ Write your own by implementing one of these:
 - **`AckSource`** is for brokers. Messages are acknowledged after Postgres commits, so they can arrive twice but are never
   lost. A message that keeps failing stops its partition by default until you deploy a fix or call `skipFailing`.
   `PoisonPolicy.DEAD_LETTER` rejects it and moves on; use that only if you can do without the message or the broker keeps
-  rejected ones. SQS doesn't: a rejected message is deleted, unless the source has `leaveRejectedToRedrive(true)` and the
-  queue has a redrive policy.
+  rejected ones. There is no source for a broker here yet; `AckSourceTck` tests one of your own.
 - **`LiveSource`** pushes entries as they happen.
 
 A source is made with `of(...)` and changed with methods that return a new one:
 
 ```java
 KafkaSource.strings("orders", "kafka:9092").maxIdleConsumers(16);
-RabbitMqSource.of(connection, "orders").lanes(4).map(message -> json.readValue(message.getBody(), Order.class));
-SqsSource.of(sqs, queueUrl).lanes(2).map(message -> json.readValue(message.body(), Order.class));
 JdbcFeedSource.table(dataSource, "shop.orders o", "o.id", rs -> rs.getString("payload")).where("o.paid");
 ```
 
@@ -120,15 +127,8 @@ on a slow line more. For an `SseSource` it covers the time until the answer begi
 #### Using your own HTTP client
 
 The sources use the JDK's HTTP client. To send their requests with another, such as one that signs them, renews tokens or
-is traced, give them an `HttpTransport`, which takes a request and returns the status, headers and body. The starter has one
-for Spring's `RestClient`:
-
-```java
-RestClient partner = builder.requestInterceptor(oauth2Interceptor).build();
-WebFeedSource.of("https://partner.example.com/feed.atom", HttpOption.transport(new RestClientTransport(partner)));
-```
-
-For any other client it is a few lines, here for OkHttp:
+is traced, give them an `HttpTransport`, which takes a request and returns the status, headers and body. That is a few lines,
+here for OkHttp:
 
 ```java
 OkHttpClient client = new OkHttpClient.Builder().followRedirects(false).addInterceptor(signer).build();
@@ -139,6 +139,7 @@ HttpTransport transport = request -> {
         .build()).execute();
     return new HttpTransport.Response(response.code(), response.headers().toMultimap(), response.body().byteStream());
 };
+WebFeedSource.of("https://partner.example.com/feed.atom", HttpOption.transport(transport));
 ```
 
 and for a JAX-RS `Client`, as in Quarkus:
@@ -160,7 +161,7 @@ HttpTransport transport = request -> {
 For RFC 5005 sequential archives (`prev-archive` / `next-archive` links), use `AtomArchiveSource.of(headUri)`. It walks
 both forward and backward (`ReverseCursorSource`) and supports `SeeksToLatest` and `Bounded` replay.
 
-For Varde-to-Varde replication over HTTP, serve a published feed with `SequenceJsonFormat.of()` and read it with
+To copy a feed from one application to another over HTTP, serve a published feed with `SequenceJsonFormat.of()` and read it with
 `PublishedFeedSource.of(endpoint, Payload.class)`. That pair supports forward and backward paging, bounds, time seek and
 lag reporting.
 
@@ -207,10 +208,9 @@ stopped after an error. A replay waits while its feed or partition is paused, an
 is listed for 30 days after it ended.
 
 `feeds.admin().withQueryTimeout(Duration.ofSeconds(5))` limits how long each of its statements may run, for callers such as
-a dashboard that shouldn't wait on a slow database. The feed metrics and the dashboard use it.
+a dashboard that shouldn't wait on a slow database.
 
-The [dashboard](operations.md#dashboard-varde-ui) shows feeds, and [`varde.admin.enabled`](operations.md#http-endpoints)
-exposes these actions over HTTP.
+Give `Feeds.builder(...)` a `FeedObserver` to measure or trace each page.
 
 ## Publishing a feed
 
@@ -220,77 +220,69 @@ only knows the feed's interface, so you can add Kafka, Atom or JSON Feed later w
 ```java
 public interface OrderEvents extends PublishedFeed<OrderEvent> {}
 
-@Component
-public class PayOrderHandler implements TopicHandler<PayOrder> {
-    private final OrderEvents orderEvents; // Varde implements it
-
-    public PayOrderHandler(OrderEvents orderEvents) { this.orderEvents = orderEvents; }
-
-    @Override
-    public Decision handle(Task<PayOrder> task) {
-        orderEvents.append(task.identifier(), new OrderEvent(task.identifier(), "PAID"));
-        return Decision.success();
-    }
-}
-
-// Where the events go, in one place
-@Bean
-FeedPublication<OrderEvent> orderEventsPublication() {
-    return FeedPublication.of(OrderEvents.class)
-        .to("kafka", KafkaSink.topic("orders", "kafka:9092"))               // varde-feed-kafka
-        .serve("/feeds/orders.atom", AtomFormat.of("Orders", this::toItem)) // varde-feed-web
-        .retention(Duration.ofDays(30));                                    // default 7 days
-}
-
-private FeedItem toItem(FeedEvent<OrderEvent> event, FeedItem item) {
-    return item.title("Order " + event.key() + " is " + event.value().status());
-}
+Feeds feeds = Feeds.builder(dataSource)
+    .codecs(new JacksonEventCodecs())                                       // events as JSON; needs Jackson 3
+    .publish(FeedPublication.of(OrderEvents.class)
+        .to("kafka", KafkaSink.topic("orders", "kafka:9092"))               // feedmark-kafka
+        .serve("/feeds/orders.atom", AtomFormat.of("Orders", this::toItem)) // feedmark-web
+        .retention(Duration.ofDays(30)))                                    // default 7 days
+    .build();
+OrderEvents orderEvents = feeds.publisher(OrderEvents.class);
+feeds.start();
 ```
 
-With the starter, every `PublishedFeed` interface in your application's packages becomes a bean. Without Spring, or for an
-interface in another package, get it from `VardeFeeds`:
+Hand `orderEvents` to the code that appends. `start()` fails if you append to a feed that has no `FeedPublication`. The
+interface may have default methods that call `append`. In a unit test, pass a lambda:
+`new OrderService((key, event) -> events.add(event))`.
 
-```java
-VardeFeeds feeds = VardeFeeds.builder()
-    .publish(FeedPublication.of(OrderEvents.class).to("kafka", KafkaSink.topic("orders", "kafka:9092")))
-    .build();
-Varde varde = Varde.builder(dataSource)
-    .configure(feeds)
-    .handler(new PayOrderHandler(feeds.publisher(OrderEvents.class)))
-    .build();
-```
-
-`Varde.start()` fails if you append to a feed that has no `FeedPublication`. The interface may have default methods that
-call `append`. In a unit test, pass a lambda: `new PayOrderHandler((key, event) -> events.add(event))`.
+Without `codecs`, events can be `String` or `byte[]`. Implement `EventCodecs` for anything else.
 
 ### Appending
 
-An event is stored in Postgres with the work it belongs to, and disappears if that work is rolled back:
+An event is stored in Postgres, with the work it belongs to if you say so, and disappears if that work is rolled back:
 
 | Where | Call | The event commits with |
 |---|---|---|
-| Task handler | `orderEvents.append(...)` | The task's success; a failed attempt appends nothing |
-| Batch handler, or a thread the handler started | `orderEvents.from(task).append(...)` | That task |
-| Workflow | `flow.transactVoid("paid", (conn, run, ctx) -> orderEvents.on(conn).append(...))` | The step, exactly once |
-| `FeedHandler` | `orderEvents.on(ctx.connection()).append(...)` | The page and its cursor |
-| `@Transactional` method | `orderEvents.append(...)` | The Spring transaction |
-| `task.onCommit`, or your own JDBC transaction | `orderEvents.on(conn).append(...)` | That transaction |
+| Your own JDBC transaction | `orderEvents.on(conn).append(...)` | That transaction |
+| `FeedHandler` | `orderEvents.on(ctx.connection()).append(...)` | The page and its position |
+| Anywhere, with `transactions(...)` set | `orderEvents.append(...)` | The transaction that the `TransactionBinding` finds |
 | Anywhere else | `orderEvents.append(...)` | Nothing: it is stored at once |
+
+A `TransactionBinding` finds the transaction of the calling thread. With Spring it is this:
+
+```java
+TransactionBinding spring = work -> {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+        return false;
+    }
+    Connection conn = DataSourceUtils.getConnection(dataSource);
+    try {
+        work.run(conn);
+    } finally {
+        DataSourceUtils.releaseConnection(conn, dataSource);
+    }
+    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override
+        public void afterCommit() {
+            work.wakeReaders(true);
+        }
+    });
+    return true;
+};
+```
 
 To append many events, use `orderEvents.appendAll(events, OrderEvent::id)`, with a function that gives each its key. It
 stores them with one statement, which is many times faster than one at a time.
 
-A bare `append(...)` throws in workflow code, in a `FeedHandler` and in `task.onCommit`, where the event would be repeated or
-lost. On a thread the handler started, Varde can't tell which task it belongs to and stores the event at once, so use
-`from(task)` there.
+A bare `append(...)` throws in a `FeedHandler`, where the event would be repeated if the page is handled again.
 
 ### Sinks
 
 `to(name, sink)` pushes every event to another system, in order and at least once. `FeedEvent.id()`, the `varde-event-id`
 header in Kafka, stays the same when an event is sent again.
 
-Each sink is a feed of its own named `<feed>-to-<name>`, such as `order-events-to-kafka`. It has its own position, retries,
-metrics and settings (`varde.feed.feeds.order-events-to-kafka.*`), and you operate it with
+Each sink is a feed of its own named `<feed>-to-<name>`, such as `order-events-to-kafka`. It has its own position, retries
+and settings (`overrideFeedOptions("order-events-to-kafka", ...)`), and you operate it with
 `feeds.sink(OrderEvents.class, "kafka")`. One that is down holds back neither your code nor the other sinks. A new sink
 starts with the oldest event kept, or at the next one with `StartAt.LATEST`.
 
@@ -299,32 +291,23 @@ For another system, implement `FeedSink`. It has one required method, `send(List
 ### Served documents
 
 `serve(path, format)` describes a document with the newest events, links to older ones and `ETag` support. It **opens no
-endpoint**, because only your application knows who may read the feed. With Spring MVC, expose one document from a
-controller, behind your own checks:
+endpoint**, because only your application knows who may read the feed. Answer the request from your web framework, behind your own
+checks, here with the JDK's server:
 
 ```java
-@GetMapping("/feeds/orders.atom")
-@PreAuthorize("hasAuthority('orders:read')")
-ResponseEntity<byte[]> orders(RequestEntity<?> request) {
-    return PublishedFeedEndpoints.respond(feeds, "/feeds/orders.atom", request); // feeds is the VardeFeeds bean
-}
+server.createContext("/feeds/", exchange -> {
+    URI address = URI.create("https://example.com" + exchange.getRequestURI()); // as the reader sees it
+    FeedResponse response = feeds.serve(address.getPath(), address, exchange.getRequestHeaders().getFirst("If-None-Match")).orElseThrow();
+    exchange.getResponseHeaders().set("ETag", response.etag());
+    exchange.getResponseHeaders().set("Content-Type", response.contentType());
+    exchange.sendResponseHeaders(response.status(), response.body().length == 0 ? -1 : response.body().length);
+    exchange.getResponseBody().write(response.body());
+    exchange.close();
+});
 ```
 
-or all of them as routes. The routes check nothing themselves, so add a filter or cover their paths in your security
-configuration:
-
-```java
-@Bean
-RouterFunction<ServerResponse> feedRoutes(VardeFeeds feeds) {
-    return PublishedFeedEndpoints.routes(feeds).filter((request, next) -> access.mayRead(request)
-        ? next.handle(request)
-        : ServerResponse.status(HttpStatus.FORBIDDEN).build());
-}
-```
-
-Links in the document are made from the request's address, so behind a proxy set `server.forward-headers-strategy`. In
-another web framework, call `feeds.serve(path, address, ifNoneMatch)` and write out the response. For another format,
-implement `FeedFormat`; `varde-feed-web` has `AtomFormat`, `JsonFeedFormat`, and `SequenceJsonFormat`.
+Links in the document are made from that address, so behind a proxy give the one the reader used. For another format,
+implement `FeedFormat`; `feedmark-web` has `AtomFormat`, `JsonFeedFormat`, and `SequenceJsonFormat`.
 `SequenceJsonFormat` serves sequence-paged JSON (`?after=`, `?before=`, `?at=`, `?limit=0`) for consumers using
 `PublishedFeedSource`.
 
@@ -335,3 +318,33 @@ is never missed.
 
 Events are deleted when their retention is over, even if a sink has not sent them. That sink then stops with an error
 instead of skipping them; `seek(Position.BEGINNING)` lets it go on with the oldest event left.
+
+## Testing
+
+`FeedTester` in `feedmark-test` runs feeds on an embedded Postgres, and reads them when the test says so:
+
+```java
+MemoryFeed<String> source = MemoryFeed.of();
+
+@RegisterExtension
+final FeedTester tester = FeedTester.of(new OrdersFeed(source));
+
+@Test
+void storesOrders() {
+    source.append("order-1");
+    tester.read();
+    // look in tester.dataSource()
+}
+```
+
+`advanceClock` lets time pass, and `node` starts another node on the same database. `CursorSourceTck` and `AckSourceTck` test a
+source of your own.
+
+## Coming from Varde
+
+The feeds were a module of Varde up to 0.3.0. Set `schema("varde")`, or the schema that Varde had, and `start()` takes over the
+tables with all positions, deduplication keys, events, pauses and replays. The names of feeds are made as before, but from
+`@FeedName` instead of `@VardeName`: a feed whose annotation you forget to change starts over.
+
+Nodes with Varde 0.3.0 can go on reading while you deploy: each page is still committed once. They may log `cached plan must not
+change result type` once for a connection, and try again.

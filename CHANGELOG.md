@@ -1,0 +1,16 @@
+# Changelog
+
+## [Unreleased]
+
+The first version. It began as the feed modules of Varde, and differs from Varde 0.3.0 in this:
+
+- Feeds need no task queue. A lease on each partition's row decides which node reads it.
+- `Feeds` replaces `VardeFeeds`, and is started and closed by itself. `@FeedName` replaces `@VardeName`.
+- `FeedContext` has `connection()`, `beforeCommit`, `afterCommit`, `replayId()` and `get(type)`, and no longer pushes tasks.
+- `retryBackoff(first, max)` replaces `retryPolicy`.
+- `EventCodecs` replaces Varde's payload codecs for published feeds. Strings and bytes need none.
+- `TransactionBinding` says which transaction an append joins, and `in(binding)` replaces `from(task)`.
+- `FeedTester` runs feeds in a JUnit test.
+- The SLF4J MDC keys are `feed`, `feed.partition` and `feed.replay`.
+- The sources for RabbitMQ and SQS are left out.
+- The tables of Varde 0.3.0 are taken over with all that is in them; see [docs/feeds.md](docs/feeds.md#coming-from-varde).

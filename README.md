@@ -1,0 +1,85 @@
+# Feedmark
+
+*A working name. Nothing is released yet.*
+
+Read feeds on several nodes, with the position in Postgres. For Java 25.
+
+A feed is anything you read from a position: an Atom or RSS feed, an HTTP API with a cursor, a Kafka topic, a table, a log file.
+Reading one in an application that runs on several nodes raises the same questions each time: who reads it, how far did we get,
+and what if a node dies halfway? Feedmark answers them with the Postgres you have. There is no broker, no leader election and
+nothing else to run.
+
+- **The position commits with your writes.** What a handler writes on the page's connection is stored exactly once.
+- **Each partition is read by one node at a time**, and by another when that one stops or dies.
+- **Operate it:** pause, seek, replay a range, look ahead, skip what fails.
+- **Remember what was seen** with deduplication keys, for sources that repeat themselves.
+- **Publish feeds too:** append events in your own transaction, and send them to Kafka or serve them as Atom or JSON.
+
+## Example
+
+Three nodes, one feed of releases, and a table with each release once:
+
+```java
+public class ReleasesFeed implements FeedHandler<FeedItem> {
+
+    @Override
+    public FeedSource source() {
+        return WebFeedSource.of("https://example.com/releases.atom");
+    }
+
+    @Override
+    public void onEntry(FeedItem release, FeedContext ctx) throws SQLException {
+        try (PreparedStatement insert = ctx.connection().prepareStatement("INSERT INTO releases (id, title) VALUES (?, ?)")) {
+            insert.setString(1, release.id());
+            insert.setString(2, release.title());
+            insert.executeUpdate(); // commits together with the position
+        }
+    }
+}
+```
+
+```java
+// The same on every node
+try (Feeds feeds = Feeds.builder(dataSource).handler(new ReleasesFeed()).build()) {
+    feeds.start(); // creates the tables, and reads in the background
+    awaitShutdown();
+}
+```
+
+One of the nodes takes the feed and reads it to its end. When it is due again, 5 seconds later, whichever node is first takes it.
+Pull the plug on the node that is reading, and another goes on from the last page that committed once the lease has run out, after
+30 seconds. A node that is stopped properly hands over at once.
+
+A source with partitions, such as a Kafka topic, is spread over the nodes: each reads up to `concurrency` (4) partitions at a time.
+
+```java
+feeds.feed("releases").status();                                   // on any node
+feeds.feed("releases").pause("they are moving servers", "kari");
+feeds.feed("releases").seek(Position.BEGINNING);
+```
+
+## Modules
+
+| Module | What it has |
+|---|---|
+| `feedmark-core` | The feeds, published feeds, and sources for database tables and changing partitions. Needs only the Postgres driver and SLF4J |
+| `feedmark-web` | Atom, RSS, JSON Feed, HTTP APIs, server-sent events and log files |
+| `feedmark-kafka` | A Kafka topic as a source or a sink |
+| `feedmark-test` | A JUnit extension, sources in memory and test kits for your own sources |
+
+Postgres 15 to 19.
+
+## Documentation
+
+- [Feeds](docs/feeds.md): how to read, operate, publish and test them
+- [Design](docs/design.md): how the nodes share the work, and what happens when one fails
+
+## Build
+
+```bash
+mvn install                                                      # with all tests, on an embedded Postgres 17
+mvn install -Dfeedmark.test.forks=3                              # faster, with three of them
+mvn install -Dembedded-postgres-binaries.version=15.20.0         # on another Postgres
+```
+
+Apache License 2.0. The code began as the feed modules of [Varde](https://github.com/khopland/varde).
