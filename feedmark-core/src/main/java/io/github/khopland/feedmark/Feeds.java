@@ -205,13 +205,12 @@ public final class Feeds implements AutoCloseable {
 
     /**
      * Creates or updates the tables, opens the sources and starts reading. Returns once the partitions of all sources are
-     * known, unless that takes more than 30 seconds.
-     *
-     * @throws IllegalStateException if it was started before
+     * known, unless that takes more than 30 seconds. Does nothing if the feeds are running, and starts them again after
+     * {@link #close()}.
      */
     public synchronized void start() {
-        if (started) {
-            throw new IllegalStateException("Feeds can only be started once; build another one");
+        if (isRunning()) {
+            return;
         }
         started = true;
         for (String name : config.overrides.keySet()) {

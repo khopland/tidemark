@@ -74,6 +74,19 @@ final class FeedsRobustnessTest {
     }
 
     @Test
+    void feedsThatWereClosedCanBeStartedAgain() {
+        idleSource.append("before");
+        tester.read("idle");
+        tester.feeds().close();
+        assertThat(tester.feeds().isRunning()).isFalse();
+        idleSource.append("after");
+        tester.feeds().start();
+        tester.feeds().start(); // which changes nothing
+        tester.read("idle");
+        assertThat(received).containsExactly("before", "after");
+    }
+
+    @Test
     void replayWaitsThroughEmptyReadsUntilTheRangeIsRead() {
         replaySource.items.addAll(List.of("r0", "r1", "r2"));
         tester.read("replayable");
