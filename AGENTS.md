@@ -24,4 +24,5 @@ Tests that need a database are in `tidemark-test`, also those of the core.
 - **A changed statement?** See `FeedStatementPlanTest`. **Leases or retries?** `FailoverTest` and `ManyNodesTest`.
 - **Tests never sleep for a fixed time** when they can wait for an outcome or use `FeedTester.advanceClock`.
 - Never SIGKILL an embedded Postgres: on macOS it keeps its shared memory.
+- **A new module** goes in the parent's `dependencyManagement` and in `tidemark-bom`.
 - User-visible changes go in `CHANGELOG.md` under `[Unreleased]`, and in `docs/`.

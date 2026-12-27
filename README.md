@@ -61,10 +61,59 @@ feeds.feed("releases").seek(Position.BEGINNING);
 feeds.health();                                                    // what fails or is paused, for a health check
 ```
 
+## Install
+
+Releases are on [GitHub Packages](https://github.com/khopland/tidemark/packages), not on Maven Central yet. Import the BOM, and
+add the modules you need without a version:
+
+```xml
+<repositories>
+  <repository>
+    <id>github-tidemark</id>
+    <url>https://maven.pkg.github.com/khopland/tidemark</url>
+  </repository>
+</repositories>
+
+<dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>io.github.khopland.tidemark</groupId>
+      <artifactId>tidemark-bom</artifactId>
+      <version>0.1.0</version>
+      <type>pom</type>
+      <scope>import</scope>
+    </dependency>
+  </dependencies>
+</dependencyManagement>
+
+<dependencies>
+  <dependency>
+    <groupId>io.github.khopland.tidemark</groupId>
+    <artifactId>tidemark-core</artifactId>
+  </dependency>
+</dependencies>
+```
+
+GitHub asks for a token even for public packages: a [personal access token (classic)](https://github.com/settings/tokens) with the
+scope `read:packages`. Put it in `~/.m2/settings.xml`, under the id of the repository:
+
+```xml
+<settings>
+  <servers>
+    <server>
+      <id>github-tidemark</id>
+      <username>your GitHub user name</username>
+      <password>${env.GITHUB_PACKAGES_TOKEN}</password>
+    </server>
+  </servers>
+</settings>
+```
+
 ## Modules
 
 | Module | What it has |
 |---|---|
+| `tidemark-bom` | The versions of the others, to import |
 | `tidemark-core` | The feeds, published feeds, and sources for database tables and changing partitions. Needs only the Postgres driver and SLF4J |
 | `tidemark-web` | Atom, RSS, JSON Feed, HTTP APIs, server-sent events and log files |
 | `tidemark-kafka` | A Kafka topic as a source or a sink |
@@ -76,6 +125,7 @@ Postgres 15 to 19.
 
 - [Feeds](docs/feeds.md): how to read, operate, publish and test them
 - [Design](docs/design.md): how the nodes share the work, and what happens when one fails
+- [Changelog](CHANGELOG.md), and [how a release is made](RELEASING.md)
 
 ## Build
 

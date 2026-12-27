@@ -18,6 +18,9 @@ The first version. It began as the feed modules of Varde, and differs from Varde
   to the table, and refuses views and standbys, where it can't see them. `commitOrdered()` reads as before.
 - Events of published feeds have headers: `withHeaders(...)` for some, and `eventHeaders(...)` for all.
 - `feeds.health()` tells which feeds fail or are paused, by the health options that the feeds have.
+- `tidemark-bom` has the versions of all modules. Releases are on GitHub Packages.
 - The sources for RabbitMQ and SQS are left out.
 - Tasks of Varde can still commit with a page, and events with a task; see [docs/feeds.md](docs/feeds.md#with-varde).
 - The tables of Varde 0.3.0 are taken over with all that is in them; see [docs/feeds.md](docs/feeds.md#coming-from-varde).
+
+[Unreleased]: https://github.com/khopland/tidemark/commits/main
