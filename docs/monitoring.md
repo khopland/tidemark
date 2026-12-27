@@ -52,7 +52,8 @@ feeds promise.
 ## Traces
 
 `ObservationFeedObserver` opens an observation named `tidemark.feed.poll` around each page, which Micrometer Tracing makes a span
-of. What the handler does is inside it:
+of. What the handler does is inside it. With Spring Boot it becomes a timer as well, `tidemark.feed.poll`, which says less than
+`tidemark.feed.polls`:
 
 ```java
 Feeds.builder(dataSource).observer(new ObservationFeedObserver(observationRegistry))
