@@ -16,7 +16,9 @@ import io.github.khopland.tidemark.source.Page;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.LogTruncationException;
 import org.apache.kafka.clients.consumer.MockConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
@@ -135,6 +137,22 @@ class KafkaSourceTest {
 
     private static List<String> values(Page<ConsumerRecord<String, String>, Long> page) {
         return page.entries().stream().map(ConsumerRecord::value).toList();
+    }
+
+    @Test
+    void goesBackToWhereALogWasCut() throws Exception {
+        TopicPartition tp = new TopicPartition("orders", 0);
+        MockConsumer<String, String> mock = mock("orders");
+        mock.updateEndOffsets(Map.of(tp, 8L));
+        mock.schedulePollTask(() -> mock.setPollException(
+            new LogTruncationException("cut", Map.of(tp, 7L), Map.of(tp, new OffsetAndMetadata(4L)))));
+        mock.schedulePollTask(() -> mock.addRecord(new ConsumerRecord<>("orders", 0, 4L, "k", "again")));
+        List<KafkaGap> gaps = new ArrayList<>();
+        try (KafkaSource<String, String> source = KafkaSource.of("orders", () -> mock).onGap(gaps::add)) {
+            source.open();
+            assertThat(values(source.read("0", 7L, 10))).containsExactly("again");
+        }
+        assertThat(gaps).containsExactly(new KafkaGap("orders", 0, 7, 4));
     }
 
     @Test

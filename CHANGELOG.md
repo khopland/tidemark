@@ -19,6 +19,7 @@ The first version. It began as the feed modules of Varde, and differs from Varde
 - Events of published feeds have headers: `withHeaders(...)` for some, and `eventHeaders(...)` for all.
 - `feeds.health()` tells which feeds fail or are paused, by the health options that the feeds have.
 - Entries that are passed by are listed by `deadLetters(...)`, and handled with `retryDeadLetter(...)` or `retryDeadLetters()`.
+- `KafkaSource` logs a warning when records were deleted before it read them, and `onGap(...)` takes the gap instead.
 - `keepUntilSent(true)` keeps the events of a published feed past their retention until every sink has sent them.
 - `tidemark-bom` has the versions of all modules. Releases are on GitHub Packages.
 - The sources for RabbitMQ and SQS are left out.

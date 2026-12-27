@@ -11,7 +11,8 @@ mvn install -Dtidemark.test.forks=3                                  # all tests
 mvn install -Dembedded-postgres-binaries.version=15.20.0             # on the oldest Postgres
 ```
 
-Tests that need a database are in `tidemark-test`, also those of the core.
+Tests that need a database are in `tidemark-test`, also those of the core. Those that need a Kafka broker start one in Docker, and
+are skipped without it.
 
 ## Rules
 

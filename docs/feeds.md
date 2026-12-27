@@ -86,8 +86,8 @@ orders.discardDeadLetter(letter.id());
 
 A retry reads the entry from the source again, so the source must still have it and be `Bounded`: tables, Kafka, published feeds,
 `LogSource` and `WebFeedSource` are, and `letter.retryable()` says so for each. Messages of an `AckSource` are listed too, but
-only their broker can give them again. The entry is handled after those that came later, so check for that if the order matters. Dead letters are
-kept for 90 days, or until the feed is reset or sought to the beginning, when everything is read again.
+only their broker can give them again. The entry is handled after those that came later, so check for that if the order matters.
+Dead letters are kept for 90 days, or until the feed is reset or sought to the beginning, when everything is read again.
 
 ### What a handler can count on
 
@@ -200,6 +200,16 @@ entries when an answer is larger.
 A node keeps a consumer for each partition it reads, up to `maxIdleConsumers` (8), so that the next read goes on with what
 Kafka has sent already. Raise it if a node reads more partitions than that. Consumers are not shared between threads, and
 each gets deserializers of its own from the suppliers you pass.
+
+If retention deletes records before the feed has read them, it goes on with the oldest there are and logs a warning. Take the
+`KafkaGap` yourself with `onGap(...)`, to count it or raise an alarm. If your handler throws, the feed stays where it is until
+someone seeks past the gap:
+
+```java
+KafkaSource.strings("orders", "kafka:9092").onGap(gap -> {
+    throw new IllegalStateException(gap.toString());
+});
+```
 
 ### Database tables
 
