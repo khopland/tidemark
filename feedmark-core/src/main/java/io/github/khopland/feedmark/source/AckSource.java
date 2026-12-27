@@ -8,7 +8,7 @@ import java.util.stream.IntStream;
 /**
  * A feed source whose broker tracks delivery position (e.g. RabbitMQ, SQS, Pub/Sub, Service Bus).
  *
- * <p>Varde calls {@link #ack} only after the tasks created from the deliveries have committed, and
+ * <p>{@link #ack} is only called after what the handler wrote for the deliveries has committed, and
  * {@link #nack} to give deliveries back: the commit rolled back, the node stops, or the lane halted
  * on a delivery it can't take. {@link #reject} gives up on such a delivery, under
  * {@link io.github.khopland.feedmark.PoisonPolicy#DEAD_LETTER} or an operator's
@@ -31,14 +31,14 @@ public interface AckSource<E, R> extends FeedSource {
     /** Receives up to {@code max} deliveries from {@code lane}. */
     List<Delivery<E, R>> receive(String lane, int max) throws Exception;
 
-    /** Acknowledges deliveries whose downstream Varde tasks have committed. */
+    /** Acknowledges deliveries whose handling has committed. */
     void ack(String lane, List<R> receipts) throws Exception;
 
     /** Gives deliveries back to the broker, to be delivered again. */
     default void nack(String lane, List<R> receipts) throws Exception {}
 
     /**
-     * Gives up on deliveries Varde can't route, so they don't block the lane: a broker with
+     * Gives up on deliveries that can't be handled, so they don't block the lane: a broker with
      * dead-lettering should send them there rather than redeliver them at once. Defaults to
      * {@link #nack}.
      */

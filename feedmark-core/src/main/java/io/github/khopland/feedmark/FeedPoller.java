@@ -5,91 +5,72 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.engine.EngineSupport;
 import io.github.khopland.feedmark.FeedObserver.PollOutcome;
 import io.github.khopland.feedmark.source.AckSource;
 import io.github.khopland.feedmark.source.Delivery;
-import io.github.khopland.feedmark.source.PartitionedSource;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
-/** Reads partitions and replays, a page at a time: a task for each reads until there is nothing left. */
+/** Reads partitions and replays, a page at a time. */
 final class FeedPoller {
 
-    /** How long a task goes on reading before it gives other partitions a turn. */
-    private static final long TURN_NANOS = Duration.ofSeconds(1).toNanos();
+    /** Who paused a partition that {@link FeedHandler#stopOnError} or {@link FeedOptions#maxConsecutiveFailures} stopped. */
+    static final String AUTO_STOP = "auto-stop";
     private static final int MAX_ERROR_LENGTH = 2_000;
     private static final Logger log = LoggerFactory.getLogger(FeedPoller.class);
 
     private final BooleanSupplier running;
-    /** Whether this node interrupts its handlers to stop: what fails then says nothing about the feed or its entries. */
-    private final BooleanSupplier interrupted;
-    private final Varde engine;
     private final DataSource dataSource;
     private final FeedStore store;
     private final FeedObserver observer;
+    private final Map<Class<?>, Function<FeedContext, ?>> contexts;
 
     FeedPoller(
-        BooleanSupplier running, BooleanSupplier interrupted, Varde engine, DataSource dataSource, FeedStore store, FeedObserver observer
+        BooleanSupplier running, DataSource dataSource, FeedStore store, FeedObserver observer,
+        Map<Class<?>, Function<FeedContext, ?>> contexts
     ) {
         this.running = running;
-        this.interrupted = interrupted;
-        this.engine = engine;
         this.dataSource = dataSource;
         this.store = store;
         this.observer = observer;
+        this.contexts = contexts;
     }
 
-    <E> Decision handle(Feed<E> feed, Task<String> task) throws Exception {
-        FeedRow row = load(feed, task.identifier());
-        if (row == null) {
-            return Decision.success();
-        }
+    /** How a turn ended, and the row as it was then. */
+    record Turn(FeedRow row, TurnEnd end) {}
+
+    /** Reads a partition or replay until nothing is left, or for as long as a turn may take. */
+    <E> Turn read(Feed<E> feed, Lease lease, Duration limit) {
         long start = System.nanoTime();
-        if (row.held()) {
-            observe(row, PollOutcome.SKIPPED, 0, 0, 0, 0, start);
-            return Decision.success();
-        }
-        Page<E, ?> page;
-        try (var _ = MDC.putCloseable("varde.feed", feed.name());
-             var _ = MDC.putCloseable("varde.partition", row.reads());
-             var _ = row.isReplay() ? MDC.putCloseable("varde.replay", row.replayId()) : null) {
-            do {
-                page = new Page<>(feed, row);
-                page.run();
+        FeedRow row = lease.row();
+        try (var _ = MDC.putCloseable("feed", feed.name());
+             var _ = MDC.putCloseable("feed.partition", row.reads());
+             var _ = row.isReplay() ? MDC.putCloseable("feed.replay", row.replayId()) : null) {
+            while (true) {
+                Page<E, ?> page = new Page<>(feed, row, lease);
+                TurnEnd end = page.run();
                 row = page.row;
-            } while (page.more && !row.held() && running.getAsBoolean() && !task.isCancelRequested()
-                && System.nanoTime() - start < TURN_NANOS);
+                if (end != null) {
+                    return new Turn(row, end);
+                }
+                if (!page.more) {
+                    return new Turn(row, new TurnEnd.Release(feed.options().pollInterval(), true));
+                }
+                if (!running.getAsBoolean() || !lease.valid() || System.nanoTime() - start >= limit.toNanos()) {
+                    return new Turn(row, new TurnEnd.Release(Duration.ZERO, true));
+                }
+            }
         }
-        if (!row.held()) {
-            task.push(feed.poll(task.identifier(), page.more ? Duration.ZERO : feed.options().pollInterval()));
-        }
-        return Decision.success();
-    }
-
-    /** The partition, created if it is new, or null for one that is gone. */
-    private @Nullable FeedRow load(Feed<?> feed, String partition) {
-        boolean replay = partition.startsWith(VardeFeeds.REPLAY_LANE_PREFIX);
-        if (!replay && feed.source() instanceof PartitionedSource<?, ?> dynamic && !dynamic.isActive(partition)) {
-            return null;
-        }
-        FeedRow row = store.row(feed.name(), partition);
-        if (!replay && (row == null || (row.cursor() == null && !feed.acknowledged()))) {
-            store.create(List.of(feed.start(partition)));
-            row = store.row(feed.name(), partition);
-        }
-        return row;
     }
 
     private void observe(FeedRow row, PollOutcome outcome, int raw, int accepted, int ingested, int rejected, long start) {
@@ -99,20 +80,22 @@ final class FeedPoller {
 
     /** Runs entries that no source gave through the feed, without moving it. */
     <E> int inject(Feed<E> feed, String partition, List<E> entries) throws Exception {
-        FeedRow row = load(feed, partition);
+        FeedRow row = feed.has(partition) ? store.row(feed.name(), partition) : null;
         if (row == null) {
             throw new IllegalStateException("Partition '" + partition + "' is not active");
         }
-        Page<E, ?> page = new Page<>(feed, row);
-        try (FeedTx tx = new FeedTx(dataSource, engine, null, true);
-             var _ = MDC.putCloseable("varde.feed", feed.name());
-             var _ = MDC.putCloseable("varde.partition", partition)) {
+        Page<E, ?> page = new Page<>(feed, row, null);
+        try (FeedTx tx = new FeedTx(dataSource, true);
+             var _ = MDC.putCloseable("feed", feed.name());
+             var _ = MDC.putCloseable("feed.partition", partition)) {
             page.handle(tx, entries, feed.options().dedupScope() == DedupScope.PERSISTENT);
             if (page.ingested > 0) {
                 store.injected(tx.connection(), row, page.ingested);
                 tx.commit();
+                page.committed = tx;
             }
         }
+        page.afterCommit();
         return page.ingested;
     }
 
@@ -120,7 +103,9 @@ final class FeedPoller {
     private final class Page<E, R> {
 
         private final Feed<E> feed;
+        private final @Nullable Lease lease;
         private FeedRow row;
+        private @Nullable FeedTx committed;
         private boolean more;
         private int raw;
         private int accepted;
@@ -136,53 +121,79 @@ final class FeedPoller {
         private @Nullable Exception halt;
         private @Nullable String detail;
 
-        Page(Feed<E> feed, FeedRow row) {
+        /** @param lease null for entries that don't move the feed */
+        Page(Feed<E> feed, FeedRow row, @Nullable Lease lease) {
             this.feed = feed;
             this.row = row;
+            this.lease = lease;
         }
 
-        void run() throws Exception {
+        /** Returns how the turn ends, or null if this page is no reason for that. */
+        @Nullable TurnEnd run() {
             long start = System.nanoTime();
             FeedRow before = row;
             try (FeedObserver.Scope scope = observer.openPollScope(feed.name(), row.reads(), row.isReplay())) {
-                PollOutcome outcome;
                 try {
-                    outcome = feed.acknowledged() ? receive() : read();
-                } catch (FeedChangedException e) {
-                    throw e; // a seek or another poll at the same time, not a failure of the feed
-                } catch (Throwable t) {
-                    Exception e = EngineSupport.asException(t);
-                    scope.onError(t);
-                    boolean kept = row.version() != before.version();
-                    boolean stop = !interrupted.getAsBoolean() && failed(e);
-                    observe(before, stop ? PollOutcome.STOPPED : PollOutcome.FAILED, raw, accepted, kept ? ingested : 0,
-                        kept ? rejected.size() : 0, start);
-                    if (!stop) {
-                        throw t;
+                    if (!row.isReplay() && !feed.has(row.partition()) && !feed.partitions().contains(row.partition())) {
+                        return new TurnEnd.Park();
                     }
-                    row = Objects.requireNonNullElse(store.row(feed.name(), row.partition()), row);
-                    return;
+                    if (!row.isReplay() && row.cursor() == null && !feed.acknowledged()) {
+                        store.create(List.of(feed.start(row.partition())));
+                        row = Objects.requireNonNull(store.row(feed.name(), row.partition()));
+                    }
+                    PollOutcome outcome = feed.acknowledged() ? receive() : read();
+                    observe(before, outcome, raw, accepted, ingested, rejected.size(), start);
+                    return null;
+                } catch (FeedChangedException e) {
+                    log.debug("{}; reading it again", e.getMessage());
+                    return TurnEnd.AGAIN;
+                } catch (Throwable t) {
+                    Exception e = Failures.asException(t);
+                    scope.onError(t);
+                    if (interrupted()) {
+                        log.debug("Interrupted while reading {}", name(), e);
+                        return TurnEnd.AGAIN;
+                    }
+                    boolean kept = committed != null;
+                    boolean stopped = stopped(e);
+                    observe(before, stopped ? PollOutcome.STOPPED : PollOutcome.FAILED, raw, accepted, kept ? ingested : 0,
+                        kept ? rejected.size() : 0, start);
+                    return new TurnEnd.Fail(error(e), feed.options().backoff(row.failures() + 1));
                 }
-                observe(before, outcome, raw, accepted, ingested, rejected.size(), start);
             }
         }
 
-        /** Records a failure, and returns whether it paused the partition. */
-        private boolean failed(Exception e) {
-            String error = truncate(detail != null ? detail : e.toString());
-            String name = feed.name() + "/" + row.partition();
-            int failures = 1;
+        private String name() {
+            return feed.name() + "/" + row.partition();
+        }
+
+        private boolean interrupted() {
+            return lease != null && lease.interrupted();
+        }
+
+        private String error(Exception e) {
+            return truncate(detail != null ? detail : e.toString());
+        }
+
+        /** Pauses the partition if this failure is one too many or too bad, and returns whether it did. */
+        private boolean stopped(Exception e) {
+            int failures = row.failures() + 1;
+            String error = error(e);
             try {
-                failures = store.fail(row, error);
+                if (!row.isReplay() && feed.shouldStopOnError(e, failures)) {
+                    store.pause(feed.name(), row.partition(), true, truncate("Stopped on error: " + error), AUTO_STOP);
+                    log.error("Feed {} stopped automatically after error: {}", name(), error, e);
+                    return true;
+                }
             } catch (RuntimeException f) {
-                log.warn("Failed to mark {} failing", name, f);
+                log.warn("Failed to stop feed {}", name(), f);
             }
-            if (row.isReplay() || !feed.shouldStopOnError(e, failures)) {
-                return false;
+            if (failures == 1) {
+                log.warn("Failed to read feed {}; it is retried with backoff", name(), e);
+            } else {
+                log.warn("Failed to read feed {}, {} times in a row: {}", name(), failures, error);
             }
-            log.error("Feed {} stopped automatically after error: {}", name, error);
-            store.pause(feed.name(), row.partition(), true, truncate("Stopped on error: " + error), "varde-auto-stop");
-            return true;
+            return false;
         }
 
         private PollOutcome read() throws Exception {
@@ -192,6 +203,7 @@ final class FeedPoller {
                 return idle();
             }
             process(step);
+            afterCommit();
             more = step.more();
             if (halt != null) {
                 throw halt;
@@ -221,6 +233,7 @@ final class FeedPoller {
             settle("release", deliveries.subList(done.size() + rejected.size(), raw).stream().map(Delivery::receipt).toList(), source::nack);
             settle("reject", rejected, source::reject);
             settle("ack", done, source::ack);
+            afterCommit();
             if (halt != null) {
                 throw halt;
             }
@@ -233,18 +246,15 @@ final class FeedPoller {
                     call.accept(row.partition(), receipts);
                 }
             } catch (Throwable t) {
-                EngineSupport.rethrowFatal(t);
+                Failures.rethrowFatal(t);
                 log.warn("Failed to {} {} deliveries on feed {}/{}; the broker may redeliver them", how, receipts.size(),
                     feed.name(), row.partition(), t);
             }
         }
 
         private PollOutcome idle() {
-            if (row.stale()) {
-                store.idle(row);
-            }
             if (feed.deduplicates() && feed.dedupRefresh() == null) {
-                store.endRun(row); // nothing left to read ends a run
+                store.endRun(row, leased().id()); // nothing left to read ends a run
             }
             return PollOutcome.EMPTY;
         }
@@ -254,7 +264,7 @@ final class FeedPoller {
             boolean isolates = !feed.isRelay()
                 && (feed.acknowledged() || feed.options().poisonPolicy() == PoisonPolicy.DEAD_LETTER || row.skips() > 0);
             if (step.entries().size() == raw) {
-                try (FeedTx tx = new FeedTx(dataSource, engine, row.replayId(), feed.acknowledged())) {
+                try (FeedTx tx = new FeedTx(dataSource, feed.acknowledged())) {
                     handle(tx, step.entries(), step.keepsKeys());
                     advance(tx, step, true);
                     deliveries.forEach(d -> done.add(d.receipt()));
@@ -262,8 +272,8 @@ final class FeedPoller {
                 } catch (FeedChangedException e) {
                     throw e;
                 } catch (Throwable t) {
-                    EngineSupport.rethrowFatal(t);
-                    if (!isolates || interrupted.getAsBoolean()) {
+                    Failures.rethrowFatal(t);
+                    if (!isolates || interrupted()) {
                         throw t;
                     }
                     // Perhaps the database failed, and not an entry: only one that fails by itself is to blame
@@ -277,7 +287,7 @@ final class FeedPoller {
                 accepted = parts.size();
                 filtered = true;
             }
-            try (FeedTx tx = new FeedTx(dataSource, engine, row.replayId(), feed.acknowledged())) {
+            try (FeedTx tx = new FeedTx(dataSource, feed.acknowledged())) {
                 if (parts.size() > 1) {
                     halves(tx, parts);
                 } else if (!parts.isEmpty()) {
@@ -311,11 +321,13 @@ final class FeedPoller {
                     handle(tx, part.stream().map(Delivery::entry).toList(), true);
                     part.forEach(d -> done(d, done));
                     return;
+                } catch (FeedChangedException e) {
+                    throw e;
                 } catch (Throwable t) {
-                    if (interrupted.getAsBoolean()) {
+                    if (interrupted()) {
                         throw t;
                     }
-                    failure = EngineSupport.asException(t);
+                    failure = Failures.asException(t);
                     accepted = before;
                     tx.undo(mark);
                 }
@@ -339,22 +351,21 @@ final class FeedPoller {
             Exception cause = failure != null ? failure : Objects.requireNonNull(poison.failure());
             String error = truncate(!feed.acknowledged() ? cause.toString() : "delivery " + poison.receipt()
                 + (poison.decoded() ? " failed to filter or route: " : " can't be decoded: ") + cause);
-            String where = feed.name() + "/" + row.partition();
-            if (feed.options().poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
-                log.error("Feed {}: {}; rejecting it (DEAD_LETTER)", where, error, cause);
+                        if (feed.options().poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
+                log.error("Feed {}: {}; rejecting it (DEAD_LETTER)", name(), error, cause);
             } else if (skipped.size() < row.skips()) {
                 skipped.add(error);
-                log.warn("Feed {}: {}; rejecting it as allowed by skipFailing", where, error, cause);
+                log.warn("Feed {}: {}; rejecting it as allowed by skipFailing", name(), error, cause);
             } else {
                 log.error("Feed {} halted: {}. It retries with backoff; deploy a fix, or call skipFailing() to reject it",
-                    where, error, cause);
+                    name(), error, cause);
                 halt = cause;
                 detail = error;
                 return;
             }
             if (poison.decoded()) {
-                feed.deadLetter(poison.entry(), cause, new FeedContext(row.reads(), tx));
-                tx.push();
+                feed.deadLetter(poison.entry(), cause, new FeedContext(row, tx, contexts));
+                tx.flush();
             }
             done(poison, rejected);
         }
@@ -364,15 +375,18 @@ final class FeedPoller {
             last = delivery.decoded() ? delivery.entry() : null;
         }
 
-        /** Runs entries through the feed and pushes the tasks that gives. */
+        /** Runs entries through the feed. */
         private void handle(FeedTx tx, List<E> entries, boolean keepKeys) throws Exception {
             List<E> kept = filtered ? entries : feed.filter(entries);
             accepted += filtered ? 0 : kept.size();
+            if (lease != null) {
+                lease.check();
+            }
             feed.sendIfRelay(kept);
             List<E> unseen = unseen(tx, kept, keepKeys);
             if (!unseen.isEmpty()) {
-                feed.handle(unseen, new FeedContext(row.reads(), tx));
-                tx.push();
+                feed.handle(unseen, new FeedContext(row, tx, contexts));
+                tx.flush();
                 ingested += unseen.size();
             }
         }
@@ -405,12 +419,23 @@ final class FeedPoller {
         private void advance(FeedTx tx, FeedStep<E> step, boolean healthy) throws SQLException {
             boolean allowed = skipped.isEmpty() || store.takeSkips(tx.connection(), row, skipped);
             FeedRow moved = allowed
-                ? store.advance(tx.opened(), row, step, ingested, rejected.size(), healthy, tx.durable()) : null;
+                ? store.advance(tx.opened(), row, leased().id(), step, ingested, rejected.size(), healthy, tx.durable()) : null;
             if (moved == null) {
-                throw new FeedChangedException("Changed while it was read: " + feed.name() + "/" + row.partition());
+                throw new FeedChangedException("Changed while it was read: " + name());
             }
             tx.commit();
             row = moved;
+            committed = tx;
+        }
+
+        private Lease leased() {
+            return Objects.requireNonNull(lease, "lease");
+        }
+
+        private void afterCommit() {
+            if (committed != null) {
+                committed.committed();
+            }
         }
     }
 

@@ -8,16 +8,16 @@ import io.github.khopland.feedmark.source.FeedSource;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Handler-class SPI for declaring a durable feed read by {@link VardeFeeds}.
+ * Handler-class SPI for declaring a durable feed read by {@link Feeds}.
  *
- * <p>Implement this interface on a plain class or DI bean (for example a Spring {@code @Component}).
- * The feed's persisted name is derived from {@link io.github.khopland.varde.VardeName @VardeName}
+ * <p>Implement this interface on a class with a name, which may be a bean of a framework.
+ * The feed's persisted name is derived from {@link FeedName @FeedName}
  * when present, or otherwise kebab-cased from the class name (stripping {@code FeedHandler},
  * {@code Handler}, or {@code Feed} suffixes).
  *
  * <p>Override at least one of {@link #onEntry(Object, FeedContext)} or
- * {@link #onPage(List, FeedContext)}. All SQL executed on {@link FeedContext#connection()} and all
- * tasks emitted via {@link FeedContext} commit atomically with the feed cursor advance (or before
+ * {@link #onPage(List, FeedContext)}. All SQL executed on {@link FeedContext#connection()}
+ * commits atomically with the feed cursor advance (or before
  * broker acknowledgement for {@link io.github.khopland.feedmark.source.AckSource} feeds).
  *
  * @param <E> feed entry type
@@ -42,7 +42,7 @@ public interface FeedHandler<E> {
 
     /**
      * Fast in-memory predicate evaluated immediately after reading a page, before deduplication,
-     * task creation, or database writes. Defaults to accepting every entry.
+     * or database writes. Defaults to accepting every entry.
      */
     default boolean accept(E entry) {
         return true;
@@ -66,7 +66,7 @@ public interface FeedHandler<E> {
     /**
      * Optional deduplication key for {@code entry}. Returning {@code null} bypasses deduplication
      * for that entry. Override this method to enable deduplication (backed by
-     * {@code varde.feed_seen_key} under {@link DedupScope#PERSISTENT}, or scoped per continuous
+     * {@code feed_seen_key} under {@link DedupScope#PERSISTENT}, or scoped per continuous
      * pass/burst under {@link DedupScope#RUN}).
      */
     default @Nullable String dedupKey(E entry) {
@@ -100,8 +100,8 @@ public interface FeedHandler<E> {
     /**
      * Optional callback invoked inside the commit transaction when a poison entry is skipped on a
      * cursor-backed feed under {@link PoisonPolicy#DEAD_LETTER} or {@link FeedClient#skipFailing()}.
-     * The failed entry's savepoint has already been rolled back; any SQL or tasks emitted on
-     * {@code ctx} commit atomically with the cursor advance.
+     * The failed entry's savepoint has already been rolled back; any SQL on
+     * {@code ctx} commits atomically with the cursor advance.
      */
     default void onDeadLetter(E entry, Exception error, FeedContext ctx) throws Exception {}
 

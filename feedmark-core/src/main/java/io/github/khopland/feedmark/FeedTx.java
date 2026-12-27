@@ -4,42 +4,31 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.engine.ExtensionJdbc;
-
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** What handling a page writes, committed with the position. It has no connection until something needs one. */
 final class FeedTx implements AutoCloseable {
 
     /** A point to go back to. */
-    record Mark(Savepoint savepoint, int pushed) {}
+    record Mark(Savepoint savepoint, int afterCommit) {}
 
-    private record Target(String topic, Object payloadType) {}
+    private static final Logger log = LoggerFactory.getLogger(FeedTx.class);
 
     private final DataSource dataSource;
-    private final Varde engine;
-    private final @Nullable String replayId;
     private boolean durable;
-    private final List<TaskDraft<?>> drafts = new ArrayList<>();
-    private final List<Varde.Pusher> pushed = new ArrayList<>();
+    private final List<FeedContext.SqlWork> beforeCommit = new ArrayList<>();
+    private final List<Runnable> afterCommit = new ArrayList<>();
     private @Nullable Connection conn;
     private boolean autoCommit;
 
-    /**
-     * @param replayId marks the tasks as pushed by this replay
-     * @param durable  whether the page cannot be read again. One that can may be lost in a crash, with the position after it
-     */
-    FeedTx(DataSource dataSource, Varde engine, @Nullable String replayId, boolean durable) {
+    /** @param durable whether the page cannot be read again. One that can may be lost in a crash, with the position after it */
+    FeedTx(DataSource dataSource, boolean durable) {
         this.dataSource = dataSource;
-        this.engine = engine;
-        this.replayId = replayId;
         this.durable = durable;
     }
 
@@ -53,8 +42,12 @@ final class FeedTx implements AutoCloseable {
         return connection();
     }
 
-    void add(TaskDraft<?> draft) {
-        drafts.add(draft);
+    void beforeCommit(FeedContext.SqlWork work) {
+        beforeCommit.add(work);
+    }
+
+    void afterCommit(Runnable action) {
+        afterCommit.add(action);
     }
 
     /** The connection, or null while nothing has needed one. */
@@ -72,47 +65,38 @@ final class FeedTx implements AutoCloseable {
         return c;
     }
 
-    /** Pushes the tasks added since the last time, those of a topic together. */
-    void push() throws SQLException {
-        if (drafts.isEmpty()) {
-            return;
+    /** Does the work that the handler left for later, where it still can be undone with the entries that it is for. */
+    void flush() throws Exception {
+        while (!beforeCommit.isEmpty()) {
+            beforeCommit.removeFirst().run(connection());
         }
-        Map<Target, List<TaskDraft<Object>>> byTopic = new LinkedHashMap<>();
-        for (TaskDraft<?> draft : drafts) {
-            byTopic.computeIfAbsent(new Target(draft.topicName(), draft.payloadType()), _ -> new ArrayList<>())
-                .add(tagged(draft));
-        }
-        drafts.clear();
-        Varde.Pusher pusher = engine.on(connection());
-        byTopic.values().forEach(pusher::pushAll);
-        pushed.add(pusher);
-    }
-
-    @SuppressWarnings("unchecked")
-    private TaskDraft<Object> tagged(TaskDraft<?> draft) {
-        TaskDraft<Object> typed = (TaskDraft<Object>) draft;
-        if (replayId == null) {
-            return typed;
-        }
-        TaskDraft.Builder<Object> tagged = typed.toBuilder().header(VardeFeeds.REPLAY_HEADER, replayId);
-        return (draft.dedupKey() != null ? tagged.dedupKey(replayId + ":" + draft.dedupKey()) : tagged).build();
     }
 
     Mark mark() throws SQLException {
-        return new Mark(connection().setSavepoint(), pushed.size());
+        return new Mark(connection().setSavepoint(), afterCommit.size());
     }
 
     void undo(Mark mark) throws SQLException {
         connection().rollback(mark.savepoint());
-        drafts.clear();
-        pushed.subList(mark.pushed(), pushed.size()).clear();
+        beforeCommit.clear();
+        afterCommit.subList(mark.afterCommit(), afterCommit.size()).clear();
     }
 
-    /** Commits, then wakes the workers for what was pushed. */
     void commit() throws SQLException {
         if (conn != null) {
             conn.commit();
-            pushed.forEach(Varde.Pusher::afterCommit);
+        }
+    }
+
+    /** To be called once this is closed, so that nothing holds the connection meanwhile. */
+    void committed() {
+        for (Runnable action : afterCommit) {
+            try {
+                action.run();
+            } catch (Throwable t) {
+                Failures.rethrowFatal(t);
+                log.warn("Failed after the commit of a page of a feed, which stays committed", t);
+            }
         }
     }
 
@@ -124,7 +108,7 @@ final class FeedTx implements AutoCloseable {
                 try {
                     c.rollback();
                 } finally {
-                    ExtensionJdbc.restoreAutoCommit(c, autoCommit);
+                    Db.restoreAutoCommit(c, autoCommit);
                 }
             }
         }

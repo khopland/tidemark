@@ -91,7 +91,7 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
     @Override
     public Page<ServerSentEvent, String> read(String partition, String cursor, int max) throws Exception {
         Connection connection = new Connection(cursor);
-        Thread reader = Thread.ofVirtual().name("varde-sse").start(connection);
+        Thread reader = Thread.ofVirtual().name("feedmark-sse").start(connection);
         try {
             if (connection.poll(http.timeout.toNanos()) == null) {
                 throw new HttpTimeoutException("GET " + Http.safe(stream) + " wasn't answered in " + http.timeout);

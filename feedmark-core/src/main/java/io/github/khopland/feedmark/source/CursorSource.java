@@ -4,7 +4,7 @@ import java.util.function.Function;
 
 
 /**
- * A feed source whose position is persisted by Varde in Postgres.
+ * A feed source whose position is kept in Postgres.
  *
  * <p>Reads must be repeatable and side-effect free: a page whose commit failed is read again from
  * the same cursor. Throw an exception on transient read errors rather than returning an empty page.

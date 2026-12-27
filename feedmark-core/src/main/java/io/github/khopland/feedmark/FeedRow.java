@@ -5,19 +5,16 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Objects;
 
-import io.github.khopland.varde.engine.Db;
-
 import org.jspecify.annotations.Nullable;
 
 /**
- * A row of {@code varde.feed}: a feed, whose {@code partition} is empty, one of its partitions, or a replay.
+ * A row of {@code feedmark.feed}: a feed, whose {@code partition} is empty, one of its partitions, or a replay.
  *
  * @param lower      a replay: where it started. {@link FeedDirection#BACKWARD}: up to where earlier bursts have read
  * @param upper      a replay: where it ends. A backward scan: where it started, until it is done
  * @param scanned    the first backward scan is done
  * @param replayOf   a replay: the partition it reads
  * @param skips      how many failing entries of the feed may be rejected
- * @param stale      a poll that finds nothing is worth noting: the last was a while ago, or failed
  * @param feedPaused the feed is paused, or the partition that a replay reads
  */
 record FeedRow(
@@ -44,7 +41,6 @@ record FeedRow(
     @Nullable String pausedReason,
     @Nullable String pausedBy,
     boolean feedPaused,
-    boolean stale,
     int skips
 ) {
 
@@ -56,7 +52,7 @@ record FeedRow(
             Db.instant(rs, "failing_since"), rs.getString("last_error"), Db.instant(rs, "last_polled_at"),
             Db.instant(rs, "last_moved_at"), Db.time(rs, "created_at"), Db.instant(rs, "paused_at"),
             rs.getString("paused_reason"), rs.getString("paused_by"), rs.getBoolean("feed_paused"),
-            rs.getBoolean("stale"), rs.getInt("skips"));
+            rs.getInt("skips"));
     }
 
     boolean isReplay() {
@@ -64,7 +60,7 @@ record FeedRow(
     }
 
     @Nullable String replayId() {
-        return isReplay() ? partition.substring(VardeFeeds.REPLAY_LANE_PREFIX.length()) : null;
+        return isReplay() ? partition.substring(Feeds.REPLAY_LANE_PREFIX.length()) : null;
     }
 
     boolean isPartition() {

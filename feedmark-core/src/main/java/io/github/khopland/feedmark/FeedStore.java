@@ -6,20 +6,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import javax.sql.DataSource;
-
-import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.engine.Db;
-import io.github.khopland.varde.engine.ExtensionJdbc;
-import io.github.khopland.varde.engine.ExtensionJdbc.SqlWork;
-import io.github.khopland.varde.engine.QueryTimeouts;
-import io.github.khopland.varde.engine.Sql;
-import io.github.khopland.varde.engine.SqlSchema;
 
 import org.jspecify.annotations.Nullable;
 
@@ -43,7 +36,13 @@ final class FeedStore {
     private static final Sql CREATE = sql("put", "conflict",
         MOVE + " WHERE p.cursor_value IS NULL AND EXCLUDED.cursor_value IS NOT NULL");
     private static final Sql ADVANCE = sql("advance");
-    private static final Sql IDLE = sql("idle");
+    private static final Sql CLAIM = sql("claim");
+    private static final Sql NEXT = sql("next");
+    private static final Sql RENEW = sql("renew");
+    private static final Sql RELEASE = sql("release");
+    private static final Sql PARK = sql("park");
+    private static final Sql UNPARK = sql("unpark");
+    private static final Sql WAKE = sql("wake");
     private static final Sql FAIL = sql("fail");
     private static final Sql PAUSE = sql("pause");
     private static final Sql COMPLETE = sql("complete");
@@ -67,34 +66,23 @@ final class FeedStore {
     private static final Sql EVENTS_BEHIND = sql("events_behind");
     private static final Sql EVENT_TRIM = sql("event_trim");
 
-    private final DataSource unwrapped;
-    private final DataSource dataSource;
-    private final SqlSchema schema;
     private final Db db;
 
-    FeedStore(DataSource dataSource, SqlSchema schema, Db db) {
-        this.unwrapped = dataSource;
-        this.dataSource = schema.wrap(dataSource);
-        this.schema = schema;
+    FeedStore(Db db) {
         this.db = db;
     }
 
     private static Sql sql(String name, String... slots) {
-        return Sql.load(FeedStore.class, name, slots);
+        return Sql.load(name, slots);
     }
 
     /** This store, whose statements fail once they have run for {@code timeout}, rounded up to seconds. */
     FeedStore withQueryTimeout(Duration timeout) {
-        return new FeedStore(QueryTimeouts.wrap(unwrapped, timeout), schema, db);
-    }
-
-    /** Runs {@code work}, in which the statements of one {@link Db#run} are one transaction. */
-    private <R extends @Nullable Object> R auto(String failure, SqlWork<R> work) {
-        return ExtensionJdbc.inAutoCommit(dataSource, "Failed to " + failure, work);
+        return new FeedStore(db.withQueryTimeout(timeout));
     }
 
     private int update(String failure, Db.Call... calls) {
-        return auto(failure, conn -> {
+        return db.auto(failure, conn -> {
             try (Db.Results results = db.run(conn, List.of(calls))) {
                 return results.count();
             }
@@ -102,7 +90,7 @@ final class FeedStore {
     }
 
     Instant now() {
-        return auto("read the database clock", db::now);
+        return db.auto("read the database clock", db::now);
     }
 
     // -------------------------------------------------------------------------
@@ -139,20 +127,20 @@ final class FeedStore {
         }
     }
 
-    /** Creates a replay in {@code conn}'s transaction, which also pushes its first poll. */
-    void createReplay(Connection conn, Start replay) throws SQLException {
-        db.run(schema.wrap(conn), List.of(put(CREATE, List.of(replay)), note(replay.feed(), replay.replayOf(), "REPLAY_START",
-            replay.partition().substring(VardeFeeds.REPLAY_LANE_PREFIX.length())
-                + " [" + replay.cursor() + " .. " + replay.upper() + "]"))).close();
+    /** Creates a replay, which is due at once. */
+    void createReplay(Start replay) {
+        update("create a replay of " + replay.feed(), put(CREATE, List.of(replay)), note(replay.feed(), replay.replayOf(), "REPLAY_START",
+            replay.partition().substring(Feeds.REPLAY_LANE_PREFIX.length())
+                + " [" + replay.cursor() + " .. " + replay.upper() + "]"));
     }
 
     /** Of each feed its own row first, then its partitions and replays. */
     List<FeedRow> rows(List<String> feeds) {
-        return auto("read feeds " + feeds, conn -> db.sql(ROWS).set("feeds", feeds).list(conn, FeedRow::of));
+        return db.auto("read feeds " + feeds, conn -> db.sql(ROWS).set("feeds", feeds).list(conn, FeedRow::of));
     }
 
     @Nullable FeedRow row(String feed, String partition) {
-        return this.<@Nullable FeedRow>auto("read " + feed + "/" + partition,
+        return db.<@Nullable FeedRow>auto("read " + feed + "/" + partition,
             conn -> db.sql(ROW).set("feed", feed).set("partition", partition).one(conn, FeedRow::of));
     }
 
@@ -179,7 +167,7 @@ final class FeedStore {
             db.sql(COMPLETE).set("feed", feed).set("partition", Objects.requireNonNullElse(partition, ""))) > 0;
         if (ended) {
             update("complete " + feed, note(feed,
-                partition != null && partition.startsWith(VardeFeeds.REPLAY_LANE_PREFIX) ? null : partition, action, detail));
+                partition != null && partition.startsWith(Feeds.REPLAY_LANE_PREFIX) ? null : partition, action, detail));
         }
         return ended;
     }
@@ -189,7 +177,7 @@ final class FeedStore {
     }
 
     List<FeedHistoryEntry> history(String feed, int limit) {
-        return auto("read the history of " + feed, conn -> db.sql(HISTORY).set("feed", feed).set("limit", limit).list(conn,
+        return db.auto("read the history of " + feed, conn -> db.sql(HISTORY).set("feed", feed).set("limit", limit).list(conn,
             rs -> new FeedHistoryEntry(rs.getLong("id"), feed, rs.getString("partition_name"), rs.getString("action"),
                 rs.getString("detail"), Db.time(rs, "occurred_at"))));
     }
@@ -198,18 +186,74 @@ final class FeedStore {
     // Polls
     // -------------------------------------------------------------------------
 
+    /** A partition or replay that was taken, and the lease it has. */
+    record Claimed(UUID lease, FeedRow row) {}
+
+    /** What was taken, and in how many microseconds something of each feed is due next, if anything is. */
+    record Claims(List<Claimed> taken, Map<String, Long> next) {}
+
+    /** Takes what is due, of each feed up to as many as {@code rooms} says. */
+    Claims claim(Map<String, Integer> rooms, Duration lease) {
+        List<String> feeds = List.copyOf(rooms.keySet());
+        List<Db.Call> calls = List.of(db.asyncCommit(),
+            db.sql(CLAIM).set("feeds", feeds).column("rooms", feeds, rooms::get).set("lease_us", micros(lease)),
+            db.sql(NEXT).set("feeds", feeds));
+        return db.auto("take what is due", conn -> {
+            try (Db.Results results = db.run(conn, calls)) {
+                results.skip();
+                List<Claimed> taken = results.list(rs -> new Claimed(rs.getObject("lease_id", UUID.class), FeedRow.of(rs)));
+                Map<String, Long> next = new HashMap<>();
+                results.list(rs -> next.put(rs.getString("feed_name"), rs.getLong("wait_us")) == null);
+                return new Claims(taken, next);
+            }
+        });
+    }
+
+    /** Renews the leases on these rows, and returns those that were still held. */
+    Set<UUID> renew(Map<UUID, Long> rows, Duration lease) {
+        return db.auto("renew leases", conn -> {
+            try (Db.Results results = db.run(conn, List.of(db.asyncCommit(),
+                    db.sql(RENEW).set("leases", rows.keySet()).set("ids", rows.values()).set("lease_us", micros(lease))))) {
+                results.skip();
+                return new HashSet<>(results.list(rs -> rs.getObject("lease_id", UUID.class)));
+            }
+        });
+    }
+
+    /** Ends a turn, which does nothing if its lease was taken over. */
+    void end(FeedRow row, UUID lease, TurnEnd end) {
+        Db.Call call = switch (end) {
+            case TurnEnd.Release release -> db.sql(RELEASE).set("version", row.version()).set("polled", release.polled())
+                .set("delay_us", micros(release.delay()));
+            case TurnEnd.Fail fail -> db.sql(FAIL).set("error", fail.error()).set("delay_us", micros(fail.delay()));
+            case TurnEnd.Park _ -> db.sql(PARK);
+        };
+        update("give back " + row.feed() + "/" + row.partition(), db.asyncCommit(), call.set("id", row.id()).set("lease", lease));
+    }
+
+    /** Makes partitions that were parked due, as their source has them again. */
+    void unpark(String feed, Collection<String> partitions) {
+        update("start reading some partitions of " + feed, db.sql(UNPARK).set("feed", feed).set("partitions", partitions));
+    }
+
+    /** Makes all partitions and replays of feeds due, or if {@code partition} isn't null that one and its replays. */
+    void wake(Collection<String> feeds, @Nullable String partition) {
+        update("wake " + feeds, db.sql(WAKE).set("feeds", feeds).set("partition", partition));
+    }
+
     /**
      * Moves {@code row} to where {@code step} leaves it, or returns null if it changed or was paused in the meantime.
      *
      * @param conn    a transaction, or null for one of its own
+     * @param lease   what the row has to be taken with still
      * @param healthy whether the page was handled to its end
      * @param durable whether the transaction may not be lost in a crash
      */
     @Nullable FeedRow advance(
-        @Nullable Connection conn, FeedRow row, FeedStep<?> step, int ingested, int rejected, boolean healthy, boolean durable
+        @Nullable Connection conn, FeedRow row, UUID lease, FeedStep<?> step, int ingested, int rejected, boolean healthy, boolean durable
     ) throws SQLException {
         List<Db.Call> calls = new ArrayList<>(3);
-        calls.add(db.sql(ADVANCE).set("id", row.id()).set("version", row.version())
+        calls.add(db.sql(ADVANCE).set("id", row.id()).set("version", row.version()).set("lease", lease)
             .set("cursor", step.cursor()).set("lower", step.lower()).set("upper", step.upper())
             .set("scanned", step.scanned()).set("completed", step.completed())
             .set("ingested", ingested).set("rejected", rejected).set("healthy", healthy));
@@ -217,27 +261,16 @@ final class FeedStore {
             calls.add(db.asyncCommit());
         }
         if (step.runEnded()) {
-            calls.add(db.sql(END_RUN).set("id", row.id()));
+            calls.add(endRun(row.id(), row.version() + 1, lease));
         }
-        SqlWork<@Nullable FeedRow> work = c -> {
+        Db.Work<@Nullable FeedRow> work = c -> {
             try (Db.Results results = db.run(c, calls)) {
                 List<FeedRow> moved = results.list(FeedRow::of);
                 return moved.isEmpty() ? null : moved.getFirst();
             }
         };
-        return conn != null ? work.run(schema.wrap(conn))
-            : this.<@Nullable FeedRow>auto("advance " + row.feed() + "/" + row.partition(), work);
-    }
-
-    /** Notes that a poll found nothing. */
-    void idle(FeedRow row) {
-        update("record a poll of " + row.feed(), db.sql(IDLE).set("id", row.id()).set("version", row.version()));
-    }
-
-    /** Counts a failed poll, and returns how many failed in a row. */
-    int fail(FeedRow row, String error) {
-        return Objects.requireNonNullElse(this.<@Nullable Integer>auto("record a failure of " + row.feed(), conn ->
-            db.sql(FAIL).set("id", row.id()).set("error", error).one(conn, rs -> rs.getInt(1))), 1);
+        return conn != null ? work.run(conn)
+            : db.<@Nullable FeedRow>auto("advance " + row.feed() + "/" + row.partition(), work);
     }
 
     /** Lets {@code count} more failing entries of the feed be rejected. */
@@ -251,7 +284,7 @@ final class FeedStore {
      * row, so it is left to the end of the transaction, after the handler, which may operate the feed itself.
      */
     boolean takeSkips(Connection conn, FeedRow row, List<String> failures) throws SQLException {
-        try (Db.Results results = db.run(schema.wrap(conn), List.of(
+        try (Db.Results results = db.run(conn, List.of(
                 db.sql(SKIP).set("feed", row.feed()).set("count", -failures.size()),
                 note(row.feed(), row.reads(), "SKIPPED_FAILING", String.join("\n", failures))))) {
             return results.count() > 0;
@@ -259,7 +292,7 @@ final class FeedStore {
     }
 
     void injected(Connection conn, FeedRow row, int count) throws SQLException {
-        db.run(schema.wrap(conn), List.of(db.sql(INJECTED).set("id", row.id()).set("count", count),
+        db.run(conn, List.of(db.sql(INJECTED).set("id", row.id()).set("count", count),
             note(row.feed(), row.partition(), "INJECT", Integer.toString(count)))).close();
     }
 
@@ -275,12 +308,16 @@ final class FeedStore {
     Set<String> claimKeys(Connection conn, FeedRow row, Collection<String> keys, @Nullable Duration refresh) throws SQLException {
         return new HashSet<>(db.sql(CLAIM_KEYS).set("scope", refresh != null ? row.id() : -row.id()).set("keys", keys)
             .set("refresh_us", micros(refresh != null ? refresh : Duration.ofDays(36_500)))
-            .list(schema.wrap(conn), rs -> rs.getString(1)));
+            .list(conn, rs -> rs.getString(1)));
     }
 
     /** Forgets the keys of the current run. */
-    void endRun(FeedRow row) {
-        update("forget the keys of a run of " + row.feed(), db.sql(END_RUN).set("id", row.id()));
+    void endRun(FeedRow row, UUID lease) {
+        update("forget the keys of a run of " + row.feed(), endRun(row.id(), row.version(), lease));
+    }
+
+    private Db.Call endRun(long id, long version, UUID lease) {
+        return db.sql(END_RUN).set("id", id).set("version", version).set("lease", lease);
     }
 
     /** Forgets the keys of the current run of a partition, or of all if null, and the lasting ones too if {@code all}. */
@@ -297,7 +334,7 @@ final class FeedStore {
      * {@code after}. Returns where to go on, or null at the end.
      */
     @Nullable String pruneKeys(FeedRow row, String after, Duration retention) {
-        return this.<@Nullable String>auto("delete old deduplication keys of " + row.feed(), conn ->
+        return db.<@Nullable String>auto("delete old deduplication keys of " + row.feed(), conn ->
             db.sql(PRUNE_KEYS).set("scope", row.id()).set("after", after).set("limit", BATCH)
                 .set("retention_us", micros(retention)).one(conn, rs -> rs.getString(1)));
     }
@@ -337,9 +374,9 @@ final class FeedStore {
             return;
         }
         try {
-            call.update(schema.wrap(conn));
+            call.update(conn);
         } catch (SQLException e) {
-            throw new VardeException("Failed to append to a published feed", e);
+            throw new FeedException("Failed to append to a published feed", e);
         }
     }
 
@@ -357,7 +394,7 @@ final class FeedStore {
         }
         calls.add(db.sql(newestFirst ? EVENTS_BACKWARD : EVENTS_FORWARD).set("log", log).set("after", Math.max(0, after))
             .set("upto", upto).set("limit", limit));
-        return auto("read a published feed", conn -> {
+        return db.auto("read a published feed", conn -> {
             while (true) {
                 try (Db.Results results = db.run(conn, calls)) {
                     boolean more = false;
@@ -377,7 +414,7 @@ final class FeedStore {
                             Db.time(rs, "created_at"), rows);
                     });
                     if (state.isEmpty()) {
-                        throw new VardeException("The published feed has no row in varde.feed");
+                        throw new FeedException("The published feed has no row in the table feed");
                     }
                     if (!more || number != NUMBER_ALL) {
                         return state.getFirst();
@@ -403,6 +440,6 @@ final class FeedStore {
     }
 
     private long number(Db.Call call) {
-        return auto("read a published feed", conn -> Objects.requireNonNullElse(call.one(conn, rs -> rs.getLong(1)), 0L));
+        return db.auto("read a published feed", conn -> Objects.requireNonNullElse(call.one(conn, rs -> rs.getLong(1)), 0L));
     }
 }

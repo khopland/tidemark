@@ -41,7 +41,7 @@ record GuardedTransport(HttpTransport client) implements HttpTransport {
 
         Deadline(Request request) {
             this.request = request;
-            this.clock = request.timeout() == null ? null : Thread.ofVirtual().name("varde-http-timeout").start(this::pass);
+            this.clock = request.timeout() == null ? null : Thread.ofVirtual().name("feedmark-http-timeout").start(this::pass);
         }
 
         private void pass() {

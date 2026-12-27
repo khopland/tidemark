@@ -12,15 +12,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import com.sun.net.httpserver.HttpServer;
 
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.feedmark.FeedContext;
 import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedName;
 import io.github.khopland.feedmark.FeedOptions;
-import io.github.khopland.feedmark.VardeFeeds;
+import io.github.khopland.feedmark.Feeds;
 import io.github.khopland.feedmark.source.FeedSource;
 import io.github.khopland.feedmark.web.ByteLog;
 import io.github.khopland.feedmark.web.EntryDecoder;
@@ -28,7 +24,6 @@ import io.github.khopland.feedmark.web.FeedItem;
 import io.github.khopland.feedmark.web.Framing;
 import io.github.khopland.feedmark.web.LogSource;
 import io.github.khopland.feedmark.web.WebFeedSource;
-import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -123,7 +118,7 @@ final class WebFeedIntegrationTest {
     }
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing();
+    final FeedTester tester = FeedTester.of();
 
     @Test
     void readsAtomRssJsonFeedJsonSeqAndNdjsonEndToEnd() throws Exception {
@@ -139,33 +134,13 @@ final class WebFeedIntegrationTest {
         List<String> seqSeen = new CopyOnWriteArrayList<>();
         List<String> ndjsonSeen = new CopyOnWriteArrayList<>();
 
-        VardeFeeds feeds = VardeFeeds.of(
-            new AtomFeed(baseUri.resolve("/releases.atom")),
-            new RssFeed(baseUri.resolve("/news.rss")),
-            new JsonFeed(baseUri.resolve("/feed.json")),
-            new JsonSeqFeed(jsonSeqFile),
-            new NdjsonFeed(ndjsonFile)
-        );
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-            .schema("feed_web_it")
-            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-            .configure(feeds)
-            .handler(new AtomTopicHandler(atomSeen))
-            .handler(new RssTopicHandler(rssSeen))
-            .handler(new JsonTopicHandler(jsonSeen))
-            .handler(new SeqTopicHandler(seqSeen))
-            .handler(new NdjsonTopicHandler(ndjsonSeen))
-            .build()) {
-            varde.start(); // feeds auto-starts!
-
-            long deadline = System.currentTimeMillis() + 10_000;
-            while (System.currentTimeMillis() < deadline
-                && (atomSeen.size() < 2 || rssSeen.size() < 2 || jsonSeen.size() < 2
-                    || seqSeen.size() < 2 || ndjsonSeen.size() < 2)) {
-                Thread.sleep(25);
-            }
-
+        try (Feeds feeds = tester.node(b -> b
+                .handler(new AtomFeed(baseUri.resolve("/releases.atom"), atomSeen))
+                .handler(new RssFeed(baseUri.resolve("/news.rss"), rssSeen))
+                .handler(new JsonFeed(baseUri.resolve("/feed.json"), jsonSeen))
+                .handler(new JsonSeqFeed(jsonSeqFile, seqSeen))
+                .handler(new NdjsonFeed(ndjsonFile, ndjsonSeen)))) {
+            tester.read(feeds);
             assertThat(atomSeen).containsExactly("v1.0", "v2.0");
             assertThat(rssSeen).containsExactly("First", "Second");
             assertThat(jsonSeen).containsExactly("One", "Two");
@@ -175,94 +150,17 @@ final class WebFeedIntegrationTest {
     }
 
     // -------------------------------------------------------------------------
-    // Topic handlers
-    // -------------------------------------------------------------------------
-
-    @VardeName("atom-items")
-    private static final class AtomTopicHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        AtomTopicHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("rss-items")
-    private static final class RssTopicHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        RssTopicHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("json-items")
-    private static final class JsonTopicHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        JsonTopicHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("jsonseq-items")
-    private static final class SeqTopicHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        SeqTopicHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("ndjson-items")
-    private static final class NdjsonTopicHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        NdjsonTopicHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    // -------------------------------------------------------------------------
     // Feed handlers
     // -------------------------------------------------------------------------
 
-    @VardeName("atom")
+    @FeedName("atom")
     private static final class AtomFeed implements FeedHandler<FeedItem> {
         private final URI uri;
+        private final List<String> seen;
 
-        AtomFeed(URI uri) {
+        AtomFeed(URI uri, List<String> seen) {
             this.uri = uri;
+            this.seen = seen;
         }
 
         @Override
@@ -277,16 +175,18 @@ final class WebFeedIntegrationTest {
 
         @Override
         public void onEntry(FeedItem item, FeedContext ctx) {
-            ctx.push(AtomTopicHandler.class, item.id(), item.title());
+            seen.add(item.title());
         }
     }
 
-    @VardeName("rss")
+    @FeedName("rss")
     private static final class RssFeed implements FeedHandler<FeedItem> {
         private final URI uri;
+        private final List<String> seen;
 
-        RssFeed(URI uri) {
+        RssFeed(URI uri, List<String> seen) {
             this.uri = uri;
+            this.seen = seen;
         }
 
         @Override
@@ -301,16 +201,18 @@ final class WebFeedIntegrationTest {
 
         @Override
         public void onEntry(FeedItem item, FeedContext ctx) {
-            ctx.push(RssTopicHandler.class, item.id(), item.title());
+            seen.add(item.title());
         }
     }
 
-    @VardeName("jsonfeed")
+    @FeedName("jsonfeed")
     private static final class JsonFeed implements FeedHandler<FeedItem> {
         private final URI uri;
+        private final List<String> seen;
 
-        JsonFeed(URI uri) {
+        JsonFeed(URI uri, List<String> seen) {
             this.uri = uri;
+            this.seen = seen;
         }
 
         @Override
@@ -325,16 +227,18 @@ final class WebFeedIntegrationTest {
 
         @Override
         public void onEntry(FeedItem item, FeedContext ctx) {
-            ctx.push(JsonTopicHandler.class, item.id(), item.title());
+            seen.add(item.title());
         }
     }
 
-    @VardeName("jsonseq")
+    @FeedName("jsonseq")
     private static final class JsonSeqFeed implements FeedHandler<LogSource.Entry<String>> {
         private final Path file;
+        private final List<String> seen;
 
-        JsonSeqFeed(Path file) {
+        JsonSeqFeed(Path file, List<String> seen) {
             this.file = file;
+            this.seen = seen;
         }
 
         @Override
@@ -349,16 +253,18 @@ final class WebFeedIntegrationTest {
 
         @Override
         public void onEntry(LogSource.Entry<String> framed, FeedContext ctx) {
-            ctx.push(SeqTopicHandler.class, Long.toString(framed.offset()), framed.value());
+            seen.add(framed.value());
         }
     }
 
-    @VardeName("ndjson")
+    @FeedName("ndjson")
     private static final class NdjsonFeed implements FeedHandler<LogSource.Entry<String>> {
         private final Path file;
+        private final List<String> seen;
 
-        NdjsonFeed(Path file) {
+        NdjsonFeed(Path file, List<String> seen) {
             this.file = file;
+            this.seen = seen;
         }
 
         @Override
@@ -373,7 +279,7 @@ final class WebFeedIntegrationTest {
 
         @Override
         public void onEntry(LogSource.Entry<String> framed, FeedContext ctx) {
-            ctx.push(NdjsonTopicHandler.class, Long.toString(framed.offset()), framed.value());
+            seen.add(framed.value());
         }
     }
 }

@@ -11,11 +11,10 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 
-import io.github.khopland.feedmark.FeedResponse;
 import io.github.khopland.feedmark.FeedPublication;
+import io.github.khopland.feedmark.FeedResponse;
 import io.github.khopland.feedmark.FeedSink;
 import io.github.khopland.feedmark.PublishedFeed;
-import io.github.khopland.feedmark.VardeFeeds;
 import io.github.khopland.feedmark.source.Page;
 import io.github.khopland.feedmark.web.AtomFormat;
 import io.github.khopland.feedmark.web.FeedItem;
@@ -25,7 +24,6 @@ import io.github.khopland.feedmark.web.PublishedEntry;
 import io.github.khopland.feedmark.web.PublishedFeedSource;
 import io.github.khopland.feedmark.web.SequenceJsonFormat;
 import io.github.khopland.feedmark.web.WebFeedSource;
-import io.github.khopland.varde.junit.VardeExtension;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -35,7 +33,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Published feeds served over HTTP and read back with Varde's own feed reader, and sinks woken by appends. */
+/** Published feeds served over HTTP and read back with the feed reader of this project, and sinks woken by appends. */
 final class ServedFeedTest {
 
     interface Releases extends PublishedFeed<String> {}
@@ -43,7 +41,8 @@ final class ServedFeedTest {
     private final List<String> sunk = new CopyOnWriteArrayList<>();
     private final FeedSink<String> sink = events -> events.forEach(e -> sunk.add(e.value()));
 
-    private final VardeFeeds feeds = VardeFeeds.builder()
+    @RegisterExtension
+    final FeedTester tester = FeedTester.of(feeds -> feeds
         .publish(FeedPublication.of(Releases.class)
             .to("list", sink)
             .serve("/releases.atom", AtomFormat.of("Releases & more", (event, item) -> item
@@ -58,23 +57,20 @@ final class ServedFeedTest {
                 .withHtmlContent().withAuthor("Ann").withId("tag:example.com,2026:releases"))
             .serve("/releases", SequenceJsonFormat.of())
             .eventsPerDocument(3))
-        .overrideFeedOptions("releases-to-list", o -> o.pollInterval(Duration.ofHours(1)))
-        .build();
-    private final Releases releases = feeds.publisher(Releases.class);
-
-    @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().configure(v -> v.configure(feeds));
+        .overrideFeedOptions("releases-to-list", o -> o.pollInterval(Duration.ofHours(1))));
+    private Releases releases;
 
     private HttpServer server;
     private String base;
 
     @BeforeEach
     void serve() throws Exception {
+        releases = tester.feeds().publisher(Releases.class);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         base = "http://127.0.0.1:" + server.getAddress().getPort();
         server.createContext("/", exchange -> {
             URI address = URI.create(base + exchange.getRequestURI());
-            FeedResponse response = feeds.serve(
+            FeedResponse response = tester.feeds().serve(
                 address.getPath(), address, exchange.getRequestHeaders().getFirst("If-None-Match")).orElseThrow();
             exchange.getResponseHeaders().set("ETag", response.etag());
             exchange.getResponseHeaders().set("Content-Type", response.contentType());
@@ -165,11 +161,12 @@ final class ServedFeedTest {
 
     @Test
     void appendingWakesSinksBeforeTheirNextPoll() throws Exception {
-        ext.tester().awaitIdle(); // the first poll has run, and the next is in an hour
+        tester.read(); // the next poll is in an hour
         releases.append(null, "v1");
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (sunk.isEmpty() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
+            Thread.sleep(5);
+            tester.read();
         }
         assertThat(sunk).containsExactly("v1");
     }

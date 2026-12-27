@@ -7,15 +7,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.feedmark.FeedContext;
 import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedName;
 import io.github.khopland.feedmark.FeedOptions;
+import io.github.khopland.feedmark.Feeds;
 import io.github.khopland.feedmark.PoisonPolicy;
-import io.github.khopland.feedmark.VardeFeeds;
 import io.github.khopland.feedmark.source.FeedSource;
-import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -31,10 +29,10 @@ final class FeedForcedShutdownTest {
     @ParameterizedTest
     @EnumSource
     void itDoesNotCountAsAFailure(Reaction reaction) throws Exception {
-        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+        try (TestDatabase db = TestDatabase.create()) {
             interrupt(db, reaction, options -> options.maxConsecutiveFailures(1));
-            assertThat(query(db, "SELECT count(*) FROM varde.feed WHERE paused_at IS NOT NULL")).as("stopped partitions").isZero();
-            assertThat(query(db, "SELECT sum(failures) FROM varde.feed")).as("failures").isZero();
+            assertThat(query(db, "SELECT count(*) FROM feedmark.feed WHERE paused_at IS NOT NULL")).as("stopped partitions").isZero();
+            assertThat(query(db, "SELECT sum(failures) FROM feedmark.feed")).as("failures").isZero();
             assertThat(readBy(db, options -> options.maxConsecutiveFailures(1))).containsExactly("a", "b");
         }
     }
@@ -42,7 +40,7 @@ final class FeedForcedShutdownTest {
     @ParameterizedTest
     @EnumSource
     void itDoesNotRejectEntries(Reaction reaction) throws Exception {
-        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+        try (TestDatabase db = TestDatabase.create()) {
             SlowFeed interrupted = interrupt(db, reaction, options -> options.poisonPolicy(PoisonPolicy.DEAD_LETTER));
             assertThat(interrupted.rejected).isEmpty();
             assertThat(readBy(db, options -> options.poisonPolicy(PoisonPolicy.DEAD_LETTER))).containsExactly("a", "b");
@@ -50,10 +48,10 @@ final class FeedForcedShutdownTest {
     }
 
     /** Runs a node until its handler hangs, and closes it. */
-    private static SlowFeed interrupt(EmbeddedVardePostgres.TestDatabase db, Reaction reaction, Consumer<FeedOptions.Builder> options)
+    private static SlowFeed interrupt(TestDatabase db, Reaction reaction, Consumer<FeedOptions.Builder> options)
             throws Exception {
         SlowFeed feed = new SlowFeed(reaction, options);
-        try (Varde node = node(db, feed)) {
+        try (Feeds node = node(db, feed)) {
             node.start();
             assertThat(feed.entered.await(20, TimeUnit.SECONDS)).isTrue();
         }
@@ -61,9 +59,9 @@ final class FeedForcedShutdownTest {
     }
 
     /** What the next node reads. */
-    private static List<String> readBy(EmbeddedVardePostgres.TestDatabase db, Consumer<FeedOptions.Builder> options) throws Exception {
+    private static List<String> readBy(TestDatabase db, Consumer<FeedOptions.Builder> options) throws Exception {
         SlowFeed feed = new SlowFeed(null, options);
-        try (Varde node = node(db, feed)) {
+        try (Feeds node = node(db, feed)) {
             node.start();
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (feed.handled.size() < 2 && System.nanoTime() < end) {
@@ -73,19 +71,18 @@ final class FeedForcedShutdownTest {
         return feed.handled;
     }
 
-    private static Varde node(EmbeddedVardePostgres.TestDatabase db, SlowFeed feed) {
-        return Varde.builder(db.dataSource()).migrateSchema(false).shutdownDrainTimeout(Duration.ofMillis(100))
-            .configure(VardeFeeds.builder().handler(feed).build()).build();
+    private static Feeds node(TestDatabase db, SlowFeed feed) {
+        return Feeds.builder(db.dataSource()).shutdownTimeout(Duration.ofMillis(100)).handler(feed).build();
     }
 
-    private static long query(EmbeddedVardePostgres.TestDatabase db, String sql) throws Exception {
+    private static long query(TestDatabase db, String sql) throws Exception {
         try (var conn = db.dataSource().getConnection(); var st = conn.createStatement(); var rs = st.executeQuery(sql)) {
             assertThat(rs.next()).isTrue();
             return rs.getLong(1);
         }
     }
 
-    @VardeName("slow")
+    @FeedName("slow")
     private static final class SlowFeed implements FeedHandler<String> {
         private final Reaction reaction;
         private final Consumer<FeedOptions.Builder> options;

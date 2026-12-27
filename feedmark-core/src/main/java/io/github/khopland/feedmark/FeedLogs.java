@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,16 +25,6 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import io.github.khopland.varde.PayloadCodec;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicScope;
-import io.github.khopland.varde.TransactionBinding.ActiveTransaction;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.extension.ExtensionContext;
-import io.github.khopland.feedmark.source.FeedSource;
-
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,12 +41,13 @@ final class FeedLogs {
 
     private record Document<E>(Log<E> log, FeedFormat<E> format) {}
 
-    private record Started(Varde engine, FeedStore store) {}
+    /** @param wake has the feeds of these names read soon */
+    private record Started(FeedStore store, Consumer<List<String>> wake) {}
 
-    /** A published feed: its codec from when the engine starts, and its row of {@code varde.feed} from when the feeds do. */
+    /** A published feed: its codec, and its row of {@code feedmark.feed}, both from when the feeds start. */
     final class Log<E> {
         final FeedPublication<E> publication;
-        private volatile @Nullable PayloadCodec<E> codec;
+        private volatile @Nullable EventCodec<E> codec;
         private volatile long id;
 
         Log(FeedPublication<E> publication) {
@@ -63,15 +55,16 @@ final class FeedLogs {
         }
 
         @SuppressWarnings("unchecked") // the codec of E
-        void attach(ExtensionContext attached) {
-            codec = (PayloadCodec<E>) attached.codecs().codecFor(publication.eventType());
+        void attach() {
+            codec = (EventCodec<E>) codecs.codecFor(publication.eventType());
             if (codec == null) {
-                throw new IllegalStateException("No payload codec for " + publication.eventType().type().getTypeName()
-                    + ", the events of published feed '" + publication.name() + "'; register one with Varde.builder(...).codecs(...)");
+                throw new IllegalStateException("No codec for " + publication.eventType().getTypeName()
+                    + ", the events of published feed '" + publication.name()
+                    + "'; set some with Feeds.Builder.codecs, such as new JacksonEventCodecs()");
             }
         }
 
-        private PayloadCodec<E> codec() {
+        private EventCodec<E> codec() {
             return Objects.requireNonNull(codec, "codec");
         }
 
@@ -98,7 +91,7 @@ final class FeedLogs {
                     events.add(new FeedEvent<>(publication.name(), row.position(), row.id(), row.key(), value,
                         row.contentType(), row.payload(), row.appendedAt(), row.publishedAt()));
                 } catch (RuntimeException e) {
-                    throw new VardeException(
+                    throw new FeedException(
                         "Failed to decode event " + row.position() + " of published feed '" + publication.name() + "'", e);
                 }
             }
@@ -112,8 +105,15 @@ final class FeedLogs {
     /** The published feeds appended to since their sinks were last woken. */
     private final Set<Log<?>> appendedTo = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean waking = new AtomicBoolean();
-    private volatile @Nullable ExtensionContext context;
+    private final EventCodecs codecs;
+    private final TransactionBinding transactions;
+    private volatile boolean attached;
     private volatile @Nullable Started started;
+
+    FeedLogs(EventCodecs codecs, TransactionBinding transactions) {
+        this.codecs = codecs;
+        this.transactions = transactions;
+    }
 
     <E> Log<E> register(FeedPublication<E> publication) {
         Log<E> added = new Log<>(publication);
@@ -134,7 +134,7 @@ final class FeedLogs {
     /** Returns an implementation of {@code feed}. One without a {@link FeedPublication} fails here or, before the start, there. */
     <F extends PublishedFeed<?>> F publisher(Class<F> feed) {
         F publisher = FeedPublisher.implement(this, feed);
-        if (context != null) {
+        if (attached) {
             published(feed);
         }
         publishers.add(feed);
@@ -152,24 +152,24 @@ final class FeedLogs {
     }
 
     /** Resolves codecs, failing the start if an event type has none or an appended feed isn't published. */
-    void attach(ExtensionContext attached) {
+    void attach() {
         publishers.forEach(this::published);
-        logs.values().forEach(log -> log.attach(attached));
-        context = attached;
+        logs.values().forEach(Log::attach);
+        attached = true;
     }
 
     /** Called again after the tables were emptied in a test. */
-    void start(FeedStore store, Varde engine) {
+    void start(FeedStore store, Consumer<List<String>> wake) {
         store.create(logs.keySet().stream().map(name -> FeedStore.Start.feed(OWN_ROW + name, false)).toList());
         logs.forEach((name, log) -> log.id = Objects.requireNonNull(store.row(OWN_ROW + name, "")).id());
         appendedTo.clear();
-        started = new Started(engine, store);
+        started = new Started(store, wake);
     }
 
     private Started started() {
         Started s = started;
         if (s == null) {
-            throw new IllegalStateException("VardeFeeds has not been started");
+            throw new IllegalStateException("Feeds has not been started");
         }
         return s;
     }
@@ -178,51 +178,48 @@ final class FeedLogs {
     // Appending
     // -------------------------------------------------------------------------
 
-    /** In a given transaction or a task's completion, else the current task's, else in the caller's transaction, else at once. */
-    void append(@Nullable Connection connection, @Nullable Task<?> given, Class<?> feed, List<@Nullable String> keys, List<?> events) {
-        String refusal = connection == null && given == null ? TopicScope.stagingRefusal() : null;
-        if (refusal != null) {
-            throw new IllegalStateException(feed.getSimpleName() + ".append(...) can't be called " + refusal
-                + ", with on(connection).append(...)");
+    /** On a given connection, else in the transaction that a binding finds, else at once. */
+    void append(
+        @Nullable Connection connection, @Nullable TransactionBinding given, Class<?> feed, List<@Nullable String> keys, List<?> events
+    ) {
+        if (connection == null && given == null && Feed.HANDLING.isBound()) {
+            throw new IllegalStateException(feed.getSimpleName() + ".append(...) in a FeedHandler would append again when the page is"
+                + " handled again; use on(ctx.connection()).append(...)");
         }
         if (keys.stream().anyMatch(key -> key != null && key.indexOf('\0') >= 0)) {
             throw new IllegalArgumentException("An event key can't contain a NUL character, which Postgres can't store");
         }
         @SuppressWarnings("unchecked") // the interface's events, of which it takes no others
         Log<Object> to = (Log<Object>) published(feed);
-        PayloadCodec<Object> codec = to.codec();
-        List<byte[]> payloads = events.stream().map(event -> codec.encode(Objects.requireNonNull(event, "event"))).toList();
         FeedStore store = started().store();
-        Consumer<@Nullable Connection> append = conn -> store.append(conn, to.id, codec.contentType(), keys, payloads);
-        Task<?> task = connection != null || given != null ? given : currentTask();
-        ActiveTransaction active = connection != null || task != null ? null
-            : Objects.requireNonNull(context).transactionBinding().current().orElse(null);
-        if (task != null) {
-            task.onCommit(conn -> {
-                append.accept(conn);
-                wake(to, false);
-            });
-        } else if (active == null) {
-            append.accept(connection);
-            wake(to, connection == null);
-        } else {
-            Connection conn = active.connection().orElseThrow(
-                () -> new VardeException("Active transaction is not bound to Varde's DataSource"));
-            try {
-                append.accept(conn);
-            } finally {
-                active.release(conn);
+        EventCodec<Object> codec = to.codec();
+        List<byte[]> payloads = events.stream().map(event -> codec.encode(Objects.requireNonNull(event, "event"))).toList();
+        TransactionBinding.Work work = new TransactionBinding.Work() {
+            @Override
+            public void run(Connection conn) {
+                store.append(conn, to.id, codec.contentType(), keys, payloads);
             }
-            active.afterCommit(() -> wake(to, true));
-        }
-    }
 
-    /** The current task, unless another engine runs it: its completion may be in another database. */
-    @SuppressWarnings("ReferenceEquality") // the same engine, not an equal one
-    private @Nullable Task<?> currentTask() {
-        Varde owner = TopicScope.currentOwner();
-        Started s = started;
-        return owner == null || (s != null && owner == s.engine()) ? TopicScope.current() : null;
+            @Override
+            public void wakeReaders(boolean committed) {
+                wake(to, committed);
+            }
+        };
+        if (connection != null) {
+            store.append(connection, to.id, codec.contentType(), keys, payloads);
+            wake(to, false);
+            return;
+        }
+        boolean joined;
+        try {
+            joined = Objects.requireNonNullElse(given, transactions).join(work);
+        } catch (SQLException e) {
+            throw new FeedException("Failed to append to a published feed", e);
+        }
+        if (!joined) {
+            store.append(null, to.id, codec.contentType(), keys, payloads);
+            wake(to, true);
+        }
     }
 
     /**
@@ -235,19 +232,19 @@ final class FeedLogs {
         }
         appendedTo.add(appended);
         if (waking.compareAndSet(false, true)) {
-            Thread.ofVirtual().name("varde-feed-wake").start(() -> {
+            Thread.ofVirtual().name("feedmark-wake").start(() -> {
                 try {
                     if (!committed) {
                         Thread.sleep(WAKE_DELAY);
                     }
                     while (!appendedTo.isEmpty()) {
+                        List<String> sinks = new ArrayList<>();
                         for (Log<?> woken : List.copyOf(appendedTo)) {
                             appendedTo.remove(woken);
-                            for (String sink : woken.publication.sinks().keySet()) {
-                                started().engine().push(TaskDraft.builderInternal(Feed.topicName(FeedPublication.relayName(
-                                    woken.publication.name(), sink)), Feed.POLL_PAYLOAD, FeedSource.SINGLE).coalesce().build());
-                            }
+                            woken.publication.sinks().keySet().forEach(
+                                sink -> sinks.add(FeedPublication.relayName(woken.publication.name(), sink)));
                         }
+                        started().wake().accept(sinks);
                         Thread.sleep(WAKE_DELAY);
                     }
                 } catch (InterruptedException | RuntimeException e) {
@@ -318,10 +315,10 @@ final class FeedLogs {
         byte[] body;
         try {
             body = document.format().render(page(document.log(), address, query));
-        } catch (VardeException e) {
+        } catch (FeedException e) {
             throw e;
         } catch (Exception e) {
-            throw new VardeException("Failed to write published feed '" + document.log().publication.name() + "' as " + type, e);
+            throw new FeedException("Failed to write published feed '" + document.log().publication.name() + "' as " + type, e);
         }
         String etag = etag(body);
         boolean unchanged = ifNoneMatch != null && Arrays.stream(ifNoneMatch.split(",", -1)).map(String::strip)

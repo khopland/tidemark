@@ -2,14 +2,10 @@ package io.github.khopland.feedmark;
 
 import java.time.Duration;
 import java.util.Objects;
-
-import io.github.khopland.varde.RetryPolicy;
-
-import org.jspecify.annotations.Nullable;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * How a feed is polled and what its health counts for, set in {@link FeedHandler#configure}, like
- * {@link io.github.khopland.varde.TopicOptions} for a topic.
+ * How a feed is polled and what its health counts for, set in {@link FeedHandler#configure}.
  *
  * @param startPaused            whether the feed starts paused the first time it is registered
  * @param dedupRetention         how long after an entry was last seen its deduplication key is kept, give or take a day;
@@ -17,7 +13,8 @@ import org.jspecify.annotations.Nullable;
  * @param healthOnError          what a failing partition does to the application's health
  * @param healthGracePeriod      how long a partition may fail before that
  * @param maxConsecutiveFailures pause a partition after this many failures in a row (0 = never)
- * @param retryPolicy            for failed polls; null for the default, which retries forever
+ * @param retryBackoff           how long a partition waits after its first failed poll; twice as long after each one more
+ * @param maxRetryBackoff        the longest it waits
  * @param healthOnPause          what a paused feed, or paused partition that isn't completed, does to the health
  * @param pauseGracePeriod       how long a pause may last before that
  */
@@ -32,7 +29,8 @@ public record FeedOptions(
     FeedHealthAction healthOnError,
     Duration healthGracePeriod,
     int maxConsecutiveFailures,
-    @Nullable RetryPolicy retryPolicy,
+    Duration retryBackoff,
+    Duration maxRetryBackoff,
     FeedHealthAction healthOnPause,
     Duration pauseGracePeriod
 ) {
@@ -44,6 +42,8 @@ public record FeedOptions(
         check(dedupRetention.isPositive(), "dedupRetention must be > 0", dedupRetention);
         check(!healthGracePeriod.isNegative(), "healthGracePeriod must be >= 0", healthGracePeriod);
         check(maxConsecutiveFailures >= 0, "maxConsecutiveFailures must be >= 0", maxConsecutiveFailures);
+        check(retryBackoff.isPositive(), "retryBackoff must be > 0", retryBackoff);
+        check(maxRetryBackoff.compareTo(retryBackoff) >= 0, "maxRetryBackoff must be >= retryBackoff", maxRetryBackoff);
         check(!pauseGracePeriod.isNegative(), "pauseGracePeriod must be >= 0", pauseGracePeriod);
         Objects.requireNonNull(poisonPolicy, "poisonPolicy");
         Objects.requireNonNull(dedupScope, "dedupScope");
@@ -55,6 +55,12 @@ public record FeedOptions(
         if (!ok) {
             throw new IllegalArgumentException(rule + ", not " + value);
         }
+    }
+
+    /** How long to wait after this many failures in a row, give or take a fifth, so that partitions don't fail in step. */
+    Duration backoff(int failures) {
+        double nanos = Math.min((double) retryBackoff.toNanos() * Math.pow(2, Math.max(0, failures - 1)), (double) maxRetryBackoff.toNanos());
+        return Duration.ofNanos((long) (nanos * ThreadLocalRandom.current().nextDouble(0.8, 1.2)));
     }
 
     public static Builder builder() {
@@ -72,7 +78,8 @@ public record FeedOptions(
         private FeedHealthAction healthOnError = FeedHealthAction.DOWN;
         private Duration healthGracePeriod = Duration.ZERO;
         private int maxConsecutiveFailures;
-        private @Nullable RetryPolicy retryPolicy;
+        private Duration retryBackoff = Duration.ofSeconds(1);
+        private Duration maxRetryBackoff = Duration.ofMinutes(5);
         private FeedHealthAction healthOnPause = FeedHealthAction.IGNORE;
         private Duration pauseGracePeriod = Duration.ZERO;
 
@@ -144,9 +151,14 @@ public record FeedOptions(
             return this;
         }
 
-        /** How failed polls are retried (default forever, after 1 s to 5 min). */
-        public Builder retryPolicy(@Nullable RetryPolicy retryPolicy) {
-            this.retryPolicy = retryPolicy;
+        /**
+         * How long a partition waits after a failed poll: {@code first}, and twice as long after each one more, up to
+         * {@code max}, give or take a fifth (default 1 s up to 5 min). It is retried forever, unless
+         * {@link #maxConsecutiveFailures} or {@link FeedHandler#stopOnError} pauses it.
+         */
+        public Builder retryBackoff(Duration first, Duration max) {
+            this.retryBackoff = first;
+            this.maxRetryBackoff = max;
             return this;
         }
 
@@ -164,7 +176,7 @@ public record FeedOptions(
 
         public FeedOptions build() {
             return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention, dedupScope,
-                healthOnError, healthGracePeriod, maxConsecutiveFailures, retryPolicy, healthOnPause, pauseGracePeriod);
+                healthOnError, healthGracePeriod, maxConsecutiveFailures, retryBackoff, maxRetryBackoff, healthOnPause, pauseGracePeriod);
         }
     }
 }

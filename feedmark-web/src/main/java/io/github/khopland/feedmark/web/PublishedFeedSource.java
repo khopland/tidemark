@@ -18,7 +18,7 @@ import tools.jackson.databind.JavaType;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * A published feed of another application that uses Varde, served with {@link SequenceJsonFormat}. The cursor is the
+ * A published feed of another application that uses this library, served with {@link SequenceJsonFormat}. The cursor is the
  * position of the last event read.
  *
  * @param <E> event type

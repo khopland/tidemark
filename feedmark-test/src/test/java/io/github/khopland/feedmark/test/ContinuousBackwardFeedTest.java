@@ -11,22 +11,19 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.feedmark.DedupScope;
 import io.github.khopland.feedmark.FeedContext;
 import io.github.khopland.feedmark.FeedDirection;
 import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedName;
 import io.github.khopland.feedmark.FeedOptions;
+import io.github.khopland.feedmark.Feeds;
 import io.github.khopland.feedmark.PartitionStatus;
 import io.github.khopland.feedmark.PoisonPolicy;
 import io.github.khopland.feedmark.Position;
-import io.github.khopland.feedmark.VardeFeeds;
 import io.github.khopland.feedmark.source.FeedSource;
 import io.github.khopland.feedmark.sql.JdbcFeedSource;
 import io.github.khopland.feedmark.sql.JdbcRow;
-import io.github.khopland.varde.junit.VardeExtension;
-import io.github.khopland.varde.junit.VardeTester;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -40,13 +37,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class ContinuousBackwardFeedTest {
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing();
+    final FeedTester tester = FeedTester.of();
 
-    private static void drainFeedBurst(VardeTester tester, VardeFeeds feeds, String feedName) {
+    private void drainFeedBurst(Feeds feeds, String feedName) {
         feeds.feed(feedName).pollNow();
-        try (var _ = tester.claimOnly("feed." + feedName)) {
-            tester.awaitIdle();
-        }
+        tester.read(feeds);
     }
 
     @Test
@@ -56,18 +51,10 @@ final class ContinuousBackwardFeedTest {
         List<String> processed = new CopyOnWriteArrayList<>();
 
         ContBackFeed feed = new ContBackFeed(source, processed);
-        VardeFeeds feeds = VardeFeeds.of(feed);
-        try (Varde varde = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-                .configure(feeds)
-                .build()) {
-            VardeTester tester = VardeTester.of(varde);
-            tester.setManualProcessing(true);
-            varde.start();
+        try (Feeds feeds = tester.node(b -> b.handler(feed))) {
 
             // Burst 1 (3 pages of 2): newest-first 6..1 -> keeps p1:6, p2:5, p3:4
-            drainFeedBurst(tester, feeds, "cont-back");
+            drainFeedBurst(feeds, "cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4");
             PartitionStatus st = feeds.feed("cont-back").status().partitions().getFirst();
             assertThat(st.completed()).isFalse();
@@ -77,7 +64,7 @@ final class ContinuousBackwardFeedTest {
             assertThat(seenKeyCount(true, "cont-back")).isZero();
 
             // Idle poll with no new entries: nothing processed
-            drainFeedBurst(tester, feeds, "cont-back");
+            drainFeedBurst(feeds, "cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4");
 
             // Burst 2 (multi-page: 4 entries across 2 pages): previously seen p1 and p2 are allowed again,
@@ -89,9 +76,8 @@ final class ContinuousBackwardFeedTest {
                 keysMidBurst.set(seenKeyCount(true, "cont-back"));
                 source.append("p5:11");
             });
-            feeds.feed("cont-back").pollNow();
             // p4:8 processed, p1:7 collapsed, burst 2 completes at cursor 10
-            tester.step("feed.cont-back");
+            drainFeedBurst(feeds, "cont-back");
             assertThat(keysMidBurst).hasValue(2);
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9", "p4:8");
             assertThat(feeds.feed("cont-back").status().partitions().getFirst().cursor()).isEqualTo("10");
@@ -99,7 +85,7 @@ final class ContinuousBackwardFeedTest {
 
             // Burst 3 (single-page fast path): picks up p5:11 and p5:12 (collapsed to p5:12)
             source.append("p5:12");
-            drainFeedBurst(tester, feeds, "cont-back");
+            drainFeedBurst(feeds, "cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9", "p4:8", "p5:12");
             assertThat(feeds.feed("cont-back").status().partitions().getFirst().cursor()).isEqualTo("12");
             assertThat(seenKeyCount(false, "cont-back")).isZero();
@@ -111,15 +97,11 @@ final class ContinuousBackwardFeedTest {
     void lastingKeysAreAlsoKeptForBurstsOfOnePage() throws Exception {
         MemoryFeed<String> source = MemoryFeed.of();
         List<String> processed = new CopyOnWriteArrayList<>();
-        VardeFeeds feeds = VardeFeeds.of(new LastingBackFeed(source, processed));
-        try (Varde varde = Varde.builder(ext.dataSource()).schema(ext.varde().schema()).configure(feeds).build()) {
-            VardeTester tester = VardeTester.of(varde);
-            tester.setManualProcessing(true);
-            varde.start();
-            drainFeedBurst(tester, feeds, "lasting-back"); // the first scan ends where the source was at the start
+        try (Feeds feeds = tester.node(b -> b.handler(new LastingBackFeed(source, processed)))) {
+            drainFeedBurst(feeds, "lasting-back"); // the first scan ends where the source was at the start
             for (List<String> burst : List.of(List.of("p1:1", "p2:2"), List.of("p1:3", "p3:4"), List.of("p3:5"))) {
                 source.append(burst);
-                drainFeedBurst(tester, feeds, "lasting-back");
+                drainFeedBurst(feeds, "lasting-back");
             }
             assertThat(processed).containsExactly("p2:2", "p1:1", "p3:4");
         }
@@ -136,31 +118,15 @@ final class ContinuousBackwardFeedTest {
         crashing.hooks.put("p3:3", () -> {
             throw new IllegalStateException("crashed");
         });
-        VardeFeeds feeds1 = VardeFeeds.of(crashing);
-        try (Varde v1 = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-                .configure(feeds1)
-                .build()) {
-            VardeTester t1 = VardeTester.of(v1);
-            t1.setManualProcessing(true);
-            v1.start();
-            t1.step("feed.crash-back");
+        try (Feeds feeds1 = tester.node(b -> b.handler(crashing))) {
+            tester.read(feeds1);
             assertThat(processed).containsExactly("p1:6", "p2:5");
             assertThat(seenKeyCount(true, "crash-back")).isEqualTo(2);
         }
 
         // Pod 2 starts fresh against the same database (no in-memory state from Pod 1) and finishes the burst
-        VardeFeeds feeds2 = VardeFeeds.of(new CrashBackFeed(source, processed));
-        try (Varde v2 = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-                .configure(feeds2)
-                .build()) {
-            VardeTester t2 = VardeTester.of(v2);
-            t2.setManualProcessing(true);
-            v2.start();
-            drainFeedBurst(t2, feeds2, "crash-back");
+        try (Feeds feeds2 = tester.node(b -> b.handler(new CrashBackFeed(source, processed)))) {
+            drainFeedBurst(feeds2, "crash-back");
             // Older p1:4, p2:2, p1:1 are still deduplicated; only unseen p3:3 is emitted!
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:3");
             assertThat(feeds2.feed("crash-back").status().partitions().getFirst().cursor()).isEqualTo("6");
@@ -168,7 +134,7 @@ final class ContinuousBackwardFeedTest {
 
             // Next burst after restart allows p1 again
             source.append(List.of("p1:7", "p1:8"));
-            drainFeedBurst(t2, feeds2, "crash-back");
+            drainFeedBurst(feeds2, "crash-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:3", "p1:8");
         }
     }
@@ -178,73 +144,56 @@ final class ContinuousBackwardFeedTest {
         MemoryFeed<String> source = MemoryFeed.of();
         List<String> processed = new CopyOnWriteArrayList<>();
 
-        VardeFeeds feeds = VardeFeeds.of(new EmptyBackFeed(source, processed));
-        try (Varde varde = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-                .configure(feeds)
-                .build()) {
-            VardeTester tester = VardeTester.of(varde);
-            tester.setManualProcessing(true);
-            varde.start();
+        try (Feeds feeds = tester.node(b -> b.handler(new EmptyBackFeed(source, processed)))) {
 
             // Initial empty scan completes cleanly and transitions to idle
-            drainFeedBurst(tester, feeds, "empty-back");
+            drainFeedBurst(feeds, "empty-back");
             assertThat(processed).isEmpty();
             assertThat(feeds.feed("empty-back").status().partitions().getFirst().initialScanDone()).isTrue();
             assertThat(feeds.feed("empty-back").status().partitions().getFirst().cursor()).isEqualTo("0");
 
             // Append entries; next poll runs a burst from 3 down to 0
             source.append(List.of("a:1", "b:2", "a:3"));
-            drainFeedBurst(tester, feeds, "empty-back");
+            drainFeedBurst(feeds, "empty-back");
             assertThat(processed).containsExactly("a:3", "b:2");
             assertThat(feeds.feed("empty-back").status().partitions().getFirst().cursor()).isEqualTo("3");
 
             // Seek back to cursor "1" -> next burst scans (1, 3] = [a:3, b:2]
             feeds.feed("empty-back").partition(FeedSource.SINGLE).seek(Position.cursor("1"));
-            drainFeedBurst(tester, feeds, "empty-back");
+            drainFeedBurst(feeds, "empty-back");
             assertThat(processed).containsExactly("a:3", "b:2", "a:3", "b:2");
 
             // reset rescans everything from latest down to beginning
             feeds.feed("empty-back").reset();
-            drainFeedBurst(tester, feeds, "empty-back");
+            drainFeedBurst(feeds, "empty-back");
             assertThat(processed).containsExactly("a:3", "b:2", "a:3", "b:2", "a:3", "b:2");
         }
     }
 
     @Test
     void continuousBackwardWorksWithJdbcFeedSource() throws Exception {
-        try (Connection conn = ext.dataSource().getConnection();
+        try (Connection conn = tester.dataSource().getConnection();
              Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE cont_jdbc_events (id bigint PRIMARY KEY, k text NOT NULL, v text NOT NULL)");
             st.execute("INSERT INTO cont_jdbc_events VALUES (1, 'a', '1'), (2, 'b', '2'), (3, 'a', '3')");
         }
 
         JdbcFeedSource<String> jdbcSource = JdbcFeedSource.table(
-            ext.dataSource(), "cont_jdbc_events", "id", rs -> rs.getString("k") + ":" + rs.getString("v"));
+            tester.dataSource(), "cont_jdbc_events", "id", rs -> rs.getString("k") + ":" + rs.getString("v"));
         List<String> jdbcSeen = new CopyOnWriteArrayList<>();
 
-        VardeFeeds feeds = VardeFeeds.of(new JdbcBackFeed(jdbcSource, jdbcSeen));
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-                .configure(feeds)
-                .build()) {
-            VardeTester tester = VardeTester.of(varde);
-            tester.setManualProcessing(true);
-            varde.start();
+        try (Feeds feeds = tester.node(b -> b.handler(new JdbcBackFeed(jdbcSource, jdbcSeen)))) {
 
             // JDBC initial burst: 3..1 collapsed to a:3, b:2
-            drainFeedBurst(tester, feeds, "jdbc-cont-back");
+            drainFeedBurst(feeds, "jdbc-cont-back");
             assertThat(jdbcSeen).containsExactly("a:3", "b:2");
 
             // Append JDBC rows 4, 5, 6 -> next burst scans ONLY (3, 6]
-            try (Connection conn = ext.dataSource().getConnection();
+            try (Connection conn = tester.dataSource().getConnection();
                  Statement st = conn.createStatement()) {
                 st.execute("INSERT INTO cont_jdbc_events VALUES (4, 'c', '4'), (5, 'a', '5'), (6, 'c', '6')");
             }
-            drainFeedBurst(tester, feeds, "jdbc-cont-back");
+            drainFeedBurst(feeds, "jdbc-cont-back");
             assertThat(jdbcSeen).containsExactly("a:3", "b:2", "c:6", "a:5");
         }
     }
@@ -258,16 +207,8 @@ final class ContinuousBackwardFeedTest {
         List<String> ok = new CopyOnWriteArrayList<>();
         List<String> dlq = new CopyOnWriteArrayList<>();
 
-        VardeFeeds feeds = VardeFeeds.of(new PoisonBackFeed(source, ok, dlq));
-        try (Varde varde = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-                .configure(feeds)
-                .build()) {
-            VardeTester tester = VardeTester.of(varde);
-            tester.setManualProcessing(true);
-            varde.start();
-            drainFeedBurst(tester, feeds, "poison-back");
+        try (Feeds feeds = tester.node(b -> b.handler(new PoisonBackFeed(source, ok, dlq)))) {
+            drainFeedBurst(feeds, "poison-back");
             assertThat(dlq).containsExactly("p1:poison");
             assertThat(ok).containsExactly("p2:ok", "p1:older");
             assertThat(seenKeyCount(true, "poison-back")).isZero();
@@ -275,10 +216,9 @@ final class ContinuousBackwardFeedTest {
     }
 
     private int seenKeyCount(boolean runScoped, String feedName) throws Exception {
-        try (Connection conn = ext.dataSource().getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM " + ext.varde().schema()
-                 + ".feed_seen_key k JOIN " + ext.varde().schema() + ".feed p ON k.scope = CASE WHEN ? THEN -p.id ELSE p.id END"
-                 + " WHERE p.feed_name = ?")) {
+        try (Connection conn = tester.dataSource().getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM feedmark.feed_seen_key k"
+                 + " JOIN feedmark.feed p ON k.scope = CASE WHEN ? THEN -p.id ELSE p.id END WHERE p.feed_name = ?")) {
             ps.setBoolean(1, runScoped);
             ps.setString(2, feedName);
             try (ResultSet rs = ps.executeQuery()) {
@@ -331,14 +271,14 @@ final class ContinuousBackwardFeedTest {
         }
     }
 
-    @VardeName("cont-back")
+    @FeedName("cont-back")
     private static final class ContBackFeed extends BackFeed {
         ContBackFeed(MemoryFeed<String> source, List<String> processed) {
             super(source, processed);
         }
     }
 
-    @VardeName("lasting-back")
+    @FeedName("lasting-back")
     private static final class LastingBackFeed extends BackFeed {
         LastingBackFeed(MemoryFeed<String> source, List<String> processed) {
             super(source, processed);
@@ -350,21 +290,21 @@ final class ContinuousBackwardFeedTest {
         }
     }
 
-    @VardeName("crash-back")
+    @FeedName("crash-back")
     private static final class CrashBackFeed extends BackFeed {
         CrashBackFeed(MemoryFeed<String> source, List<String> processed) {
             super(source, processed);
         }
     }
 
-    @VardeName("empty-back")
+    @FeedName("empty-back")
     private static final class EmptyBackFeed extends BackFeed {
         EmptyBackFeed(MemoryFeed<String> source, List<String> processed) {
             super(source, processed);
         }
     }
 
-    @VardeName("jdbc-cont-back")
+    @FeedName("jdbc-cont-back")
     private static final class JdbcBackFeed implements FeedHandler<JdbcRow<String>> {
         private final JdbcFeedSource<String> source;
         private final List<String> out;
@@ -401,7 +341,7 @@ final class ContinuousBackwardFeedTest {
         }
     }
 
-    @VardeName("poison-back")
+    @FeedName("poison-back")
     private static final class PoisonBackFeed implements FeedHandler<String> {
         private final MemoryFeed<String> source;
         private final List<String> ok;

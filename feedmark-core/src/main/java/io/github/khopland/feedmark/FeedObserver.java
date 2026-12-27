@@ -3,7 +3,7 @@ package io.github.khopland.feedmark;
 
 /**
  * Told of every page a feed reads, for metrics and tracing. Register it on
- * {@link VardeFeeds.Builder#observer(FeedObserver)}. What it throws is logged at debug level and otherwise ignored.
+ * {@link Feeds.Builder#observer(FeedObserver)}. What it throws is logged at debug level and otherwise ignored.
  */
 public interface FeedObserver {
 
@@ -18,8 +18,6 @@ public interface FeedObserver {
         EMPTY,
         /** It failed and is retried. */
         FAILED,
-        /** Nothing was read, because the partition or feed is paused or completed. */
-        SKIPPED,
         /** It failed and paused the partition, see {@link FeedHandler#stopOnError} and {@link FeedOptions#maxConsecutiveFailures}. */
         STOPPED
     }

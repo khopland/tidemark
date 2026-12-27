@@ -3,30 +3,24 @@
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-
   <parent>
-    <groupId>io.github.khopland.varde</groupId>
-    <artifactId>varde-parent</artifactId>
-    <version>0.4.0-SNAPSHOT</version>
+    <groupId>io.github.khopland.feedmark</groupId>
+    <artifactId>feedmark-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
   </parent>
 
-  <artifactId>varde-feed-test</artifactId>
-  <name>Varde Feed Test</name>
-  <description>Experimental. In-memory test feeds and TCKs for Varde Feed sources.</description>
+  <artifactId>feedmark-test</artifactId>
+  <name>Feedmark Test</name>
+  <description>Feeds in memory, test kits for sources of your own, and an extension that runs feeds in a JUnit test.</description>
 
   <properties>
-    <japicmp.skip>true</japicmp.skip>
-    <varde.module.name>io.github.khopland.varde.feed.test</varde.module.name>
+    <feedmark.module.name>io.github.khopland.feedmark.test</feedmark.module.name>
   </properties>
 
   <dependencies>
     <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-feed</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-junit</artifactId>
+      <groupId>io.github.khopland.feedmark</groupId>
+      <artifactId>feedmark-core</artifactId>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
@@ -40,15 +34,56 @@
       <groupId>org.jspecify</groupId>
       <artifactId>jspecify</artifactId>
     </dependency>
-    <!-- @ApiStatus.Experimental. In compile scope, as IntelliJ warns only about annotations that the user's project has too -->
     <dependency>
-      <groupId>org.jetbrains</groupId>
-      <artifactId>annotations</artifactId>
+      <groupId>com.zaxxer</groupId>
+      <artifactId>HikariCP</artifactId>
     </dependency>
-
     <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-feed-web</artifactId>
+      <groupId>io.zonky.test</groupId>
+      <artifactId>embedded-postgres</artifactId>
+    </dependency>
+    <!--
+      Named here because embedded-postgres itself brings Postgres 14, and none for Linux on ARM. What the parent manages
+      does not reach projects that use this module. The macOS binaries run on both architectures.
+    -->
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-linux-amd64</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-linux-amd64-alpine</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-linux-arm64v8</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-linux-arm64v8-alpine</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-darwin-amd64</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-windows-amd64</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.feedmark</groupId>
+      <artifactId>feedmark-web</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

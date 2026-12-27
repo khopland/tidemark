@@ -30,8 +30,8 @@ import org.jspecify.annotations.Nullable;
  * transaction B take 42 and commit first, the feed read 42, and A's row 41 is skipped for good.
  * Use a column that is assigned in commit order, for example by a single writer, or by writers
  * that take a lock on the table (or on a counter row) before assigning the value and hold it
- * until they commit. For a transactional outbox, pushing Varde tasks in the writing transaction
- * avoids the problem altogether.
+ * until they commit. For a transactional outbox, a {@link
+ * io.github.khopland.feedmark.PublishedFeed} avoids the problem altogether.
  *
  * <pre>{@code
  * public class LegacyOutboxFeed implements FeedHandler<JdbcRow<String>> {
@@ -59,7 +59,7 @@ public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, 
     /** A column, perhaps of a table or an alias, perhaps in a schema. */
     private static final Pattern COLUMN = Pattern.compile("(" + NAME + "\\.){0,2}" + NAME);
     /** What the cursor column is selected as, whatever its own name is and whatever else is selected. */
-    private static final String CURSOR = "varde_feed_cursor";
+    private static final String CURSOR = "feedmark_cursor";
 
     private final DataSource dataSource;
     private final String table;

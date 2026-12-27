@@ -15,11 +15,11 @@ import io.github.khopland.feedmark.source.LiveSource;
  * Publish and subscribe in memory, for tests of a feed read through a
  * {@link io.github.khopland.feedmark.source.LiveBridge}: a message published goes to whoever
  * is subscribed to its partition then, and to no one else, as Redis Pub/Sub does. Share one
- * between the engines of a test, each with a bridge of its own, as nodes share a broker.
+ * between the nodes of a test, each with a bridge of its own, as nodes share a broker.
  *
  * <pre>{@code
  * MemoryPubSub<String> prices = MemoryPubSub.of("eu", "us");
- * VardeFeeds feeds = VardeFeeds.of(new PricesFeed(prices)); // whose source() returns prices
+ * FeedTester tester = FeedTester.of(new PricesFeed(prices)); // whose source() returns prices
  * prices.publish("eu", "42");
  * }</pre>
  *

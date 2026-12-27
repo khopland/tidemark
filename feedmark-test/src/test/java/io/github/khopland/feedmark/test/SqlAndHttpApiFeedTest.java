@@ -12,22 +12,17 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import com.sun.net.httpserver.HttpServer;
 
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.feedmark.FeedContext;
 import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedName;
 import io.github.khopland.feedmark.FeedOptions;
-import io.github.khopland.feedmark.VardeFeeds;
+import io.github.khopland.feedmark.Feeds;
 import io.github.khopland.feedmark.source.CursorCodec;
 import io.github.khopland.feedmark.source.FeedSource;
 import io.github.khopland.feedmark.source.Page;
 import io.github.khopland.feedmark.sql.JdbcFeedSource;
 import io.github.khopland.feedmark.sql.JdbcRow;
 import io.github.khopland.feedmark.web.HttpApiSource;
-import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +37,7 @@ final class SqlAndHttpApiFeedTest {
     private URI baseUri;
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing();
+    final FeedTester tester = FeedTester.of();
 
     @BeforeEach
     void startServer() throws IOException {
@@ -72,14 +67,14 @@ final class SqlAndHttpApiFeedTest {
 
     @Test
     void jdbcTableAndHttpApiFeedsWorkEndToEnd() throws Exception {
-        try (Connection conn = ext.dataSource().getConnection();
+        try (Connection conn = tester.dataSource().getConnection();
              Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE legacy_outbox (id bigint PRIMARY KEY, payload text NOT NULL)");
             st.execute("INSERT INTO legacy_outbox (id, payload) VALUES (1, 'row-1'), (2, 'row-2'), (3, 'row-3')");
         }
 
         JdbcFeedSource<String> sqlSource = JdbcFeedSource.table(
-            ext.dataSource(), "legacy_outbox", "id", rs -> rs.getString("payload")
+            tester.dataSource(), "legacy_outbox", "id", rs -> rs.getString("payload")
         );
         assertThat(sqlSource.latest("0")).isEqualTo(3L);
         assertThat(sqlSource.behind("0", 0L)).isEqualTo(3L);
@@ -102,67 +97,22 @@ final class SqlAndHttpApiFeedTest {
         List<String> sqlSeen = new CopyOnWriteArrayList<>();
         List<String> apiSeen = new CopyOnWriteArrayList<>();
 
-        VardeFeeds feeds = VardeFeeds.of(
-            new LegacySqlFeed(sqlSource),
-            new PartnerApiFeed(apiSource)
-        );
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-            .schema("feed_sql_api_it")
-            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-            .configure(feeds)
-            .handler(new SqlEventsHandler(sqlSeen))
-            .handler(new ApiEventsHandler(apiSeen))
-            .build()) {
-            varde.start();
-
-            long deadline = System.currentTimeMillis() + 5_000;
-            while (System.currentTimeMillis() < deadline && (sqlSeen.size() < 3 || apiSeen.size() < 2)) {
-                Thread.sleep(25);
-            }
-
+        try (Feeds feeds = tester.node(b -> b.handler(new LegacySqlFeed(sqlSource, sqlSeen)).handler(new PartnerApiFeed(apiSource, apiSeen)))) {
+            tester.read(feeds);
             assertThat(sqlSeen).containsExactly("row-1", "row-2", "row-3");
             assertThat(apiSeen).containsExactly("1:alpha", "2:beta");
             assertThat(feeds.feed("legacy-sql").status().partitions().getFirst().lag()).isZero();
         }
     }
 
-    @VardeName("sql-events")
-    private static final class SqlEventsHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        SqlEventsHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("api-events")
-    private static final class ApiEventsHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        ApiEventsHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("legacy-sql")
+    @FeedName("legacy-sql")
     private static final class LegacySqlFeed implements FeedHandler<JdbcRow<String>> {
         private final JdbcFeedSource<String> source;
+        private final List<String> seen;
 
-        LegacySqlFeed(JdbcFeedSource<String> source) {
+        LegacySqlFeed(JdbcFeedSource<String> source, List<String> seen) {
             this.source = source;
+            this.seen = seen;
         }
 
         @Override
@@ -177,16 +127,18 @@ final class SqlAndHttpApiFeedTest {
 
         @Override
         public void onEntry(JdbcRow<String> row, FeedContext ctx) {
-            ctx.push(SqlEventsHandler.class, Long.toString(row.cursor()), row.value());
+            seen.add(row.value());
         }
     }
 
-    @VardeName("partner-api")
+    @FeedName("partner-api")
     private static final class PartnerApiFeed implements FeedHandler<String> {
         private final HttpApiSource<String, Long> source;
+        private final List<String> seen;
 
-        PartnerApiFeed(HttpApiSource<String, Long> source) {
+        PartnerApiFeed(HttpApiSource<String, Long> source, List<String> seen) {
             this.source = source;
+            this.seen = seen;
         }
 
         @Override
@@ -201,7 +153,7 @@ final class SqlAndHttpApiFeedTest {
 
         @Override
         public void onEntry(String entry, FeedContext ctx) {
-            ctx.push(ApiEventsHandler.class, entry, entry);
+            seen.add(entry);
         }
     }
 }

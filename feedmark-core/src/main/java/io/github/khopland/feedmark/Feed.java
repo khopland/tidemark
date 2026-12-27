@@ -15,13 +15,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import io.github.khopland.varde.extension.SpecResolver;
-import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicScope;
-import io.github.khopland.varde.TypeRef;
-import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeSetupException;
-import io.github.khopland.varde.engine.EngineSupport;
 import io.github.khopland.feedmark.source.AckSource;
 import io.github.khopland.feedmark.source.Bounded;
 import io.github.khopland.feedmark.source.CursorCodec;
@@ -40,7 +33,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * A {@link FeedHandler} registered on {@link VardeFeeds}, with its options resolved.
+ * A {@link FeedHandler} registered on {@link Feeds}, with its options resolved.
  *
  * @param <E> feed entry type
  */
@@ -49,9 +42,8 @@ public final class Feed<E> {
     public static final int MAX_NAME_LENGTH = 64;
     public static final int MAX_PARTITION_LENGTH = 120;
 
-    static final TypeRef<String> POLL_PAYLOAD = TypeRef.of(String.class);
-    private static final String NO_STAGING = "in a FeedHandler, whose entries commit before the poll task does: "
-        + "write on ctx.connection()";
+    /** Bound while a handler runs, with the name of its feed. */
+    static final ScopedValue<String> HANDLING = ScopedValue.newInstance();
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}");
     private static final Duration DEDUP_REFRESH = Duration.ofDays(1);
     /** How long a status waits for the sources to say how far behind the feeds are, and how many it asks at once. */
@@ -66,6 +58,7 @@ public final class Feed<E> {
     private final FeedDirection direction;
     private final boolean deduplicates;
     private final boolean stops;
+    private volatile @Nullable Set<String> partitions;
 
     @SuppressWarnings("unchecked")
     Feed(String name, FeedHandler<E> handler, FeedOptions options) {
@@ -75,7 +68,7 @@ public final class Feed<E> {
         FeedSource declared = Objects.requireNonNull(handler.source(), "FeedHandler '" + name + "' returned null from source()");
         this.source = declared instanceof LiveSource<?> live ? LiveBridge.of((LiveSource<E>) live) : declared;
         this.direction = Objects.requireNonNull(handler.direction(), "FeedHandler '" + name + "' returned null from direction()");
-        Class<?> type = SpecResolver.unwrapProxy(handler.getClass());
+        Class<?> type = Names.unwrapProxy(handler.getClass());
         this.deduplicates = overrides(type, "dedupKey", Object.class);
         this.stops = overrides(type, "stopWhen", Object.class);
         if (!acknowledged() && !(source instanceof CursorSource<?, ?>)) {
@@ -103,16 +96,14 @@ public final class Feed<E> {
             return !Proxy.isProxyClass(type) && type.getMethod(method, parameters).getDeclaringClass() != FeedHandler.class;
         } catch (NoSuchMethodException e) {
             // Every handler has the methods of FeedHandler, so this is a native image that was not told to keep them
-            throw new VardeSetupException("This native image can't see which methods " + type.getName() + " has.",
-                "Register the class for reflection, for example with @RegisterReflection. A FeedHandler that is a bean of its own"
-                    + " type needs nothing.", e);
+            throw new IllegalStateException("This native image can't see which methods " + type.getName()
+                + " has. Register all its public methods for reflection", e);
         }
     }
 
     /** Resolves the persisted feed name for a {@link FeedHandler} class. */
     static String resolveName(Class<?> handlerClass) {
-        return checkName(SpecResolver.resolveName(Objects.requireNonNull(handlerClass, "handlerClass"), FeedHandler.class,
-            Set.of(FeedHandler.class)), handlerClass.getName());
+        return checkName(Names.of(Objects.requireNonNull(handlerClass, "handlerClass"), FeedHandler.class), handlerClass.getName());
     }
 
     static String checkName(String name, Object from) {
@@ -127,8 +118,8 @@ public final class Feed<E> {
             throw new IllegalArgumentException(
                 "Partition name must be 1.." + MAX_PARTITION_LENGTH + " non-blank characters, not '" + partition + "'");
         }
-        if (partition.startsWith(VardeFeeds.REPLAY_LANE_PREFIX)) {
-            throw new IllegalArgumentException("Partition name cannot start with '" + VardeFeeds.REPLAY_LANE_PREFIX
+        if (partition.startsWith(Feeds.REPLAY_LANE_PREFIX)) {
+            throw new IllegalArgumentException("Partition name cannot start with '" + Feeds.REPLAY_LANE_PREFIX
                 + "' (reserved for replays): '" + partition + "'");
         }
         return partition;
@@ -136,15 +127,6 @@ public final class Feed<E> {
 
     public String name() {
         return name;
-    }
-
-    /** The topic whose tasks poll this feed; a task's identifier is the partition. */
-    public String topicName() {
-        return topicName(name);
-    }
-
-    static String topicName(String feed) {
-        return "feed." + feed;
     }
 
     public FeedSource source() {
@@ -208,15 +190,21 @@ public final class Feed<E> {
     }
 
     void handle(List<E> entries, FeedContext ctx) throws Exception {
-        TopicScope.callWithoutStaging(NO_STAGING, () -> {
-            handler.onPage(entries, ctx);
-            return null;
-        });
+        handling(() -> handler.onPage(entries, ctx));
     }
 
     void deadLetter(E entry, Exception error, FeedContext ctx) throws Exception {
-        TopicScope.callWithoutStaging(NO_STAGING, () -> {
-            handler.onDeadLetter(entry, error, ctx);
+        handling(() -> handler.onDeadLetter(entry, error, ctx));
+    }
+
+    @FunctionalInterface
+    private interface Handling {
+        void run() throws Exception;
+    }
+
+    private void handling(Handling work) throws Exception {
+        ScopedValue.where(HANDLING, name).<@Nullable Void, Exception>call(() -> {
+            work.run();
             return null;
         });
     }
@@ -238,12 +226,6 @@ public final class Feed<E> {
         }
     }
 
-    /** The task that polls {@code partition}, or merges into the one waiting to. */
-    TaskDraft<String> poll(String partition, Duration delay) {
-        TaskDraft.Builder<String> poll = TaskDraft.builderInternal(topicName(), POLL_PAYLOAD, partition).coalesce();
-        return (delay.isZero() ? poll : poll.delay(delay)).build();
-    }
-
     // -------------------------------------------------------------------------
     // The source and its positions
     // -------------------------------------------------------------------------
@@ -262,13 +244,21 @@ public final class Feed<E> {
         return source(CursorSource.class);
     }
 
+    /** Whether the source had a partition when it was last asked, or true if it hasn't been. */
+    boolean has(String partition) {
+        Set<String> known = partitions;
+        return known == null || known.contains(partition);
+    }
+
     List<String> partitions() {
         try {
-            return source.partitions().stream().map(Feed::checkPartition).toList();
+            List<String> found = source.partitions().stream().map(Feed::checkPartition).toList();
+            partitions = Set.copyOf(found);
+            return found;
         } catch (RuntimeException e) {
             throw e;
         } catch (Throwable t) {
-            throw new VardeException("Failed to list partitions for feed '" + name + "'", EngineSupport.asException(t));
+            throw new FeedException("Failed to list partitions for feed '" + name + "'", Failures.asException(t));
         }
     }
 
@@ -288,8 +278,8 @@ public final class Feed<E> {
         } catch (UnsupportedOperationException e) {
             throw e;
         } catch (Throwable t) {
-            throw new VardeException("Failed to find the " + position + " position of " + name + "/" + partition,
-                EngineSupport.asException(t));
+            throw new FeedException("Failed to find the " + position + " position of " + name + "/" + partition,
+                Failures.asException(t));
         }
     }
 
@@ -337,7 +327,7 @@ public final class Feed<E> {
             throw new IllegalArgumentException("Events after " + from + " were deleted by the published feed's retention; the oldest cursor left is "
                 + locate(partition, Position.BEGINNING));
         }
-        return new FeedStore.Start(name, VardeFeeds.REPLAY_LANE_PREFIX + id, from, from, to, false, partition, null);
+        return new FeedStore.Start(name, Feeds.REPLAY_LANE_PREFIX + id, from, from, to, false, partition, null);
     }
 
     <C> PeekPage<E> peek(String partition, String cursor, int max, boolean backward) {
@@ -351,7 +341,7 @@ public final class Feed<E> {
             Page<E, C> page = reverse != null ? reverse.readBackward(partition, from, max) : cursors.read(partition, from, max);
             return new PeekPage<>(name, partition, cursor, page.entries(), encode(cursors.cursors(), page.next()), page.more());
         } catch (Exception e) {
-            throw new VardeException("Failed to peek at " + name + "/" + partition, e);
+            throw new FeedException("Failed to peek at " + name + "/" + partition, e);
         }
     }
 

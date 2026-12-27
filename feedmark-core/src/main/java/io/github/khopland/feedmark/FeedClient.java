@@ -1,10 +1,6 @@
 package io.github.khopland.feedmark;
 
-import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.feedmark.source.ReverseCursorSource;
-import java.sql.SQLException;
-import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -13,7 +9,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Operates one feed: pausing, seeking, replaying, peeking, and reading its status and history. Get it from
- * {@link VardeFeeds#of(Class)}, or by name from {@link VardeFeeds#feed(String)}. What it does, it does to all partitions
+ * {@link Feeds#of(Class)}, or by name from {@link Feeds#feed(String)}. What it does, it does to all partitions
  * of the feed, unless it is narrowed to one:
  *
  * <pre>{@code
@@ -28,11 +24,11 @@ import org.jspecify.annotations.Nullable;
 public final class FeedClient<E> {
 
     private final Feed<E> feed;
-    private final VardeFeeds.Running feeds;
+    private final Feeds.Running feeds;
     private final FeedStore store;
     private final @Nullable String partition;
 
-    FeedClient(Feed<E> feed, VardeFeeds.Running feeds, FeedStore store, @Nullable String partition) {
+    FeedClient(Feed<E> feed, Feeds.Running feeds, FeedStore store, @Nullable String partition) {
         this.feed = feed;
         this.feeds = feeds;
         this.store = store;
@@ -88,12 +84,15 @@ public final class FeedClient<E> {
     /** Stops reading, for good unless it is sought. */
     public void complete() {
         store.complete(feed.name(), partition, "COMPLETE", null);
-        VardeEngine.unrecordedAdmin(feeds.engine()).tasks(feeds.keeper().polls(feed, partition)).cancel();
     }
 
     /** Reads now, new partitions too, rather than after the poll interval or a retry's backoff. */
     public void pollNow() {
-        feeds.keeper().pollNow(feed, partition, partitions());
+        try {
+            feeds.keeper().create(feed, partitions());
+        } finally {
+            feeds.wake(List.of(feed.name()), partition);
+        }
     }
 
     /**
@@ -163,7 +162,7 @@ public final class FeedClient<E> {
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
-            throw new VardeException("Failed to inject entries into " + feed.name(), e);
+            throw new FeedException("Failed to inject entries into " + feed.name(), e);
         }
     }
 
@@ -196,7 +195,7 @@ public final class FeedClient<E> {
     // -------------------------------------------------------------------------
 
     /**
-     * Reads part of a partition again, beside its own polls, pushing what it gives anew. It waits while the feed or the
+     * Reads part of a partition again, beside its own polls, and handles its entries anew. It waits while the feed or the
      * partition is paused.
      *
      * @return the replay's id
@@ -205,21 +204,14 @@ public final class FeedClient<E> {
         String id = UUID.randomUUID().toString();
         String of = one();
         FeedStore.Start replay = feed.replay(id, of, locate(of, from), locate(of, to));
-        // Together, so that no replay is left without a task
-        try (FeedTx tx = new FeedTx(feeds.dataSource(), feeds.engine(), null, true)) {
-            store.createReplay(tx.connection(), replay);
-            tx.add(feed.poll(replay.partition(), Duration.ZERO));
-            tx.push();
-            tx.commit();
-        } catch (SQLException e) {
-            throw new VardeException("Failed to create a replay of " + feed.name() + "/" + of, e);
-        }
+        store.createReplay(replay);
+        feeds.dispatcher().signal();
         return id;
     }
 
     /** Stops a replay. False if there is none of that id, or it has ended. */
     public boolean cancelReplay(String replayId) {
-        return store.complete(feed.name(), VardeFeeds.REPLAY_LANE_PREFIX + Objects.requireNonNull(replayId, "replayId"),
+        return store.complete(feed.name(), Feeds.REPLAY_LANE_PREFIX + Objects.requireNonNull(replayId, "replayId"),
             "REPLAY_CANCEL", replayId);
     }
 

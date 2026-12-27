@@ -5,7 +5,7 @@
 WITH head AS MATERIALIZED (
     SELECT f.id, f.last_position, GREATEST(f.last_published_at, :clock) AS base
     FROM feedmark.feed f
-    WHERE f.id = :log::bigint AND current_setting('feedmark.feed_log', true) = f.id::text
+    WHERE f.id = :log::bigint AND current_setting('feedmark_log.id', true) = f.id::text
 ),
 oldest AS MATERIALIZED (
     SELECT array_agg(u.position ORDER BY u.position) AS positions, count(*) + 1 AS above

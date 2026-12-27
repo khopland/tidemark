@@ -15,19 +15,17 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
 
-import io.github.khopland.varde.Task;
-
 import org.jspecify.annotations.Nullable;
 
 /**
- * Appends to one published feed: to {@code connection} or {@code task} if one is given, else to
+ * Appends to one published feed: to {@code connection} or {@code binding} if one is given, else to
  * whatever the caller is in.
  */
 record FeedPublisher<E>(
     FeedLogs logs,
     Class<?> feed,
     @Nullable Connection connection,
-    @Nullable Task<?> task
+    @Nullable TransactionBinding binding
 ) implements PublishedFeed<E> {
 
     /** Implements {@code feed}, an interface that extends {@link PublishedFeed}. */
@@ -64,7 +62,7 @@ record FeedPublisher<E>(
 
     @Override
     public void append(@Nullable String key, E event) {
-        logs.append(connection, task, feed, Collections.singletonList(key), List.of(event));
+        logs.append(connection, binding, feed, Collections.singletonList(key), List.of(event));
     }
 
     @Override
@@ -72,7 +70,7 @@ record FeedPublisher<E>(
         if (!events.isEmpty()) {
             List<@Nullable String> keys = new ArrayList<>(events.size());
             events.forEach(event -> keys.add(key.apply(event)));
-            logs.append(connection, task, feed, keys, List.copyOf(events));
+            logs.append(connection, binding, feed, keys, List.copyOf(events));
         }
     }
 
@@ -82,8 +80,8 @@ record FeedPublisher<E>(
     }
 
     @Override
-    public PublishedFeed<E> from(Task<?> task) {
-        return new FeedPublisher<>(logs, feed, null, Objects.requireNonNull(task, "task"));
+    public PublishedFeed<E> in(TransactionBinding binding) {
+        return new FeedPublisher<>(logs, feed, null, Objects.requireNonNull(binding, "binding"));
     }
 
     @Override

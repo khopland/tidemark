@@ -1,14 +1,10 @@
 package io.github.khopland.feedmark;
 
+import java.lang.reflect.Type;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-
-import io.github.khopland.varde.extension.SpecResolver;
-import io.github.khopland.varde.TypeRef;
-
 
 /**
  * Where a {@link PublishedFeed} goes: the sinks it is pushed to, the documents it is served as, and
@@ -20,7 +16,7 @@ import io.github.khopland.varde.TypeRef;
  *     .serve("/feeds/orders.atom", AtomFormat.of("Orders", (event, item) -> item.title(event.value().title())));
  * }</pre>
  *
- * <p>Pass it to {@link VardeFeeds.Builder#publish}, or declare it as a bean with the Spring Boot starter. Every
+ * <p>Pass it to {@link Feeds.Builder#publish}. Every
  * application that appends to the feed needs one; it may have no destinations if another application on the same
  * database has them. It never changes: each method returns a new one.
  *
@@ -32,7 +28,7 @@ import io.github.khopland.varde.TypeRef;
  * @param eventsPerDocument how many events each document has
  * @param <E>               event type
  */
-public record FeedPublication<E>(String name, TypeRef<E> eventType, Map<String, Sink<E>> sinks, Map<String, FeedFormat<E>> documents,
+public record FeedPublication<E>(String name, Type eventType, Map<String, Sink<E>> sinks, Map<String, FeedFormat<E>> documents,
                                  Duration retention, int eventsPerDocument) {
 
     public static final Duration DEFAULT_RETENTION = Duration.ofDays(7);
@@ -66,7 +62,7 @@ public record FeedPublication<E>(String name, TypeRef<E> eventType, Map<String, 
 
     /** Publishes {@code feed}, to nothing yet. */
     public static <E> FeedPublication<E> of(Class<? extends PublishedFeed<E>> feed) {
-        return new FeedPublication<>(resolveName(feed), SpecResolver.resolveTypeRef(feed, PublishedFeed.class, 0), Map.of(), Map.of(),
+        return new FeedPublication<>(resolveName(feed), Names.argument(feed, PublishedFeed.class), Map.of(), Map.of(),
             DEFAULT_RETENTION, DEFAULT_EVENTS_PER_DOCUMENT);
     }
 
@@ -74,7 +70,7 @@ public record FeedPublication<E>(String name, TypeRef<E> eventType, Map<String, 
         if (!Objects.requireNonNull(feed, "feed").isInterface()) {
             throw new IllegalArgumentException(feed.getName() + " must be an interface that extends PublishedFeed");
         }
-        return Feed.checkName(SpecResolver.resolveName(feed, PublishedFeed.class, Set.of(PublishedFeed.class)), feed);
+        return Feed.checkName(Names.of(feed, PublishedFeed.class), feed);
     }
 
     /** The name a sink's progress is kept and operated under, as a feed of its own. */
@@ -98,8 +94,7 @@ public record FeedPublication<E>(String name, TypeRef<E> eventType, Map<String, 
 
     /**
      * Offers the newest events as a document that links to older ones. This opens no endpoint: the
-     * application exposes the document, with its own access checks, through {@link VardeFeeds#serve} or,
-     * with the Spring Boot starter, {@code PublishedFeedEndpoints}.
+     * application exposes the document, with its own access checks, through {@link Feeds#serve}.
      *
      * @param path what the document is found by, and where the application is expected to expose it,
      *             such as {@code /feeds/orders.atom}

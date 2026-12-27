@@ -2,9 +2,8 @@ package io.github.khopland.feedmark;
 
 
 /**
- * Signals that a partition or replay was paused, sought, reset, or cancelled while a page was in
- * flight. Configured as a non-counted retry on feed topics so the poll re-reads cleanly from the
- * updated cursor without consuming an error attempt.
+ * A partition or replay was paused, sought, reset or cancelled while a page of it was handled, or another node has taken it over.
+ * The page is rolled back and read again from where the partition is now. That doesn't count as a failure.
  */
 public final class FeedChangedException extends RuntimeException {
 

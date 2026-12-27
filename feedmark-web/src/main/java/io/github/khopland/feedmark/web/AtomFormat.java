@@ -116,6 +116,7 @@ public record AtomFormat<E>(
         xml.writeEndElement();
     }
 
+    /** Readers know the feed by this, so it stays as Varde 0.3.0 made it. */
     private static String derivedId(String feed) {
         return "urn:uuid:" + UUID.nameUUIDFromBytes(("varde-feed:" + feed).getBytes(StandardCharsets.UTF_8));
     }

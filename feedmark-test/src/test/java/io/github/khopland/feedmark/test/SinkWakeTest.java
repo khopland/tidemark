@@ -6,13 +6,8 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.feedmark.FeedPublication;
 import io.github.khopland.feedmark.PublishedFeed;
-import io.github.khopland.feedmark.VardeFeeds;
-import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -27,32 +22,19 @@ final class SinkWakeTest {
     interface Signals extends PublishedFeed<String> {}
 
     private final BlockingQueue<String> sent = new LinkedBlockingQueue<>();
-    private final VardeFeeds feeds = VardeFeeds.builder()
-        .defaultFeedOptions(o -> o.pollInterval(Duration.ofHours(1)))
-        .publish(FeedPublication.of(Signals.class).to("queue", events -> events.forEach(event -> sent.add(event.value()))))
-        .build();
-    private final Signals signals = feeds.publisher(Signals.class);
-
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().configure(b -> b.configure(feeds).handler(new Work()));
-
-    final class Work implements TopicHandler<String> {
-        @Override
-        public Decision handle(Task<String> task) {
-            signals.append(null, task.identifier());
-            return Decision.success();
-        }
-    }
+    final FeedTester tester = FeedTester.of(feeds -> feeds.readInBackground(true)
+        .defaultFeedOptions(o -> o.pollInterval(Duration.ofHours(1)))
+        .publish(FeedPublication.of(Signals.class).to("queue", events -> events.forEach(event -> sent.add(event.value())))));
 
     @Test
     void everyAppendWakesTheSinks() throws Exception {
+        Signals signals = tester.feeds().publisher(Signals.class);
         for (int i = 0; i < 20; i++) {
             signals.append(null, "alone " + i);
             assertThat(sent.poll(20, TimeUnit.SECONDS)).isEqualTo("alone " + i);
         }
-        ext.varde().push(Work.class, "in a task", "x");
-        assertThat(sent.poll(20, TimeUnit.SECONDS)).isEqualTo("in a task");
-        try (Connection conn = ext.dataSource().getConnection()) {
+        try (Connection conn = tester.dataSource().getConnection()) {
             signals.on(conn).append(null, "on a connection");
         }
         assertThat(sent.poll(20, TimeUnit.SECONDS)).isEqualTo("on a connection");

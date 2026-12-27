@@ -9,8 +9,6 @@ import io.github.khopland.feedmark.FeedFormat;
 import io.github.khopland.feedmark.FeedPage;
 import io.github.khopland.feedmark.FeedPublication;
 import io.github.khopland.feedmark.PublishedFeed;
-import io.github.khopland.feedmark.VardeFeeds;
-import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -38,22 +36,18 @@ final class UnreadPublishedFeedTest {
         }
     };
 
-    private final VardeFeeds feeds = VardeFeeds.builder()
-        .publish(FeedPublication.of(Readings.class).serve("/readings", VALUES).eventsPerDocument(2))
-        .build();
-    private final Readings readings = feeds.publisher(Readings.class);
-
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.configure(feeds));
+    final FeedTester tester = FeedTester.of(feeds -> feeds
+        .publish(FeedPublication.of(Readings.class).serve("/readings", VALUES).eventsPerDocument(2)));
 
     @Test
     void theNewestDocumentHasTheNewestEventsHoweverManyWereAppended() {
-        readings.appendAll(IntStream.range(0, 12_000).mapToObj(i -> "v" + i).toList(), _ -> null);
+        tester.feeds().publisher(Readings.class).appendAll(IntStream.range(0, 12_000).mapToObj(i -> "v" + i).toList(), _ -> null);
         assertThat(document()).isEqualTo("0..12000: v11999 v11998");
     }
 
     private String document() {
-        return new String(feeds.serve("/readings", URI.create("https://example.test/readings"), null).orElseThrow().body(),
+        return new String(tester.feeds().serve("/readings", URI.create("https://example.test/readings"), null).orElseThrow().body(),
             StandardCharsets.UTF_8);
     }
 }

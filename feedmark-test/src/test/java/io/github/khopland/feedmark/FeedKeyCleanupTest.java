@@ -10,9 +10,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-import io.github.khopland.varde.engine.Db;
-import io.github.khopland.varde.engine.SqlSchema;
-import io.github.khopland.varde.junit.VardeExtension;
+import io.github.khopland.feedmark.test.FeedTester;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -25,18 +23,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class FeedKeyCleanupTest {
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing()
-        .configure(b -> b.configure(VardeFeeds.builder().autoStart(false).build()));
+    final FeedTester tester = FeedTester.of();
 
     @Test
     void aKeySeenAgainWhileTheCleanupWaitsForItStays() throws Exception {
-        String schema = ext.varde().schema();
-        FeedStore store = new FeedStore(ext.dataSource(), SqlSchema.of(schema), new Db(() -> Duration.ZERO));
-        try (Connection page = ext.dataSource().getConnection(); Connection other = ext.dataSource().getConnection();
+        FeedStore store = new FeedStore(new Db(tester.dataSource(), "feedmark", () -> Duration.ZERO));
+        try (Connection page = tester.dataSource().getConnection(); Connection other = tester.dataSource().getConnection();
                 Statement st = other.createStatement()) {
-            st.execute("INSERT INTO " + schema + ".feed (feed_name, partition_name) VALUES ('f', ''), ('f', 'p')");
+            st.execute("INSERT INTO feedmark.feed (feed_name, partition_name) VALUES ('f', ''), ('f', 'p')");
             FeedRow row = Objects.requireNonNull(store.row("f", "p"));
-            st.execute("INSERT INTO " + schema + ".feed_seen_key (scope, seen_at, dedup_key) SELECT " + row.id()
+            st.execute("INSERT INTO feedmark.feed_seen_key (scope, seen_at, dedup_key) SELECT " + row.id()
                 + ", now() - interval '10 days', k FROM unnest(ARRAY['gone', 'seen again']) k");
 
             page.setAutoCommit(false);
@@ -49,8 +45,8 @@ final class FeedKeyCleanupTest {
             page.commit();
             cleanup.get(30, TimeUnit.SECONDS);
 
-            assertThat(count(st, schema + ".feed_seen_key WHERE dedup_key = 'seen again'")).isOne();
-            assertThat(count(st, schema + ".feed_seen_key")).isOne();
+            assertThat(count(st, "feedmark.feed_seen_key WHERE dedup_key = 'seen again'")).isOne();
+            assertThat(count(st, "feedmark.feed_seen_key")).isOne();
         }
     }
 

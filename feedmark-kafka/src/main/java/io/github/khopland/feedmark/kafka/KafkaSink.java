@@ -45,7 +45,7 @@ import org.jspecify.annotations.Nullable;
  */
 public final class KafkaSink<E> implements FeedSink<E> {
 
-    /** Header with the event's id, the same each time the event is sent. */
+    /** Header with the event's id, the same each time the event is sent. Consumers of Varde's feeds know it by this name. */
     public static final String EVENT_ID_HEADER = "varde-event-id";
     /** Header with the event's position in the published feed. */
     public static final String POSITION_HEADER = "varde-event-position";

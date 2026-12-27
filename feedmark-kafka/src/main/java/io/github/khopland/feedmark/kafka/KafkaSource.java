@@ -32,7 +32,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * A Kafka topic as a feed: each of its partitions is read by one node at a time, from an offset
- * varde keeps and moves in the commit that pushes what was read. Kafka's consumer groups and
+ * kept in Postgres, which moves in the transaction of the handler. Kafka's consumer groups and
  * committed offsets aren't used; partitions are assigned and sought directly.
  *
  * <pre>{@code
@@ -96,7 +96,7 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
     /**
      * A topic read by consumers made from this configuration: at least {@code bootstrap.servers}. Auto
      * commit is turned off; {@code auto.offset.reset} is {@code earliest} and {@code fetch.max.wait.ms} 100
-     * unless given, since varde waits between reads itself; a {@code group.id} is not needed. Each consumer
+     * unless given, since the feed waits between reads itself; a {@code group.id} is not needed. Each consumer
      * gets deserializers of its own, and closes them.
      */
     public static <K, V> KafkaSource<K, V> of(

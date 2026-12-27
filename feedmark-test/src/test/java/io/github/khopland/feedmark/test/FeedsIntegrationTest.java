@@ -11,33 +11,28 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.feedmark.FeedContext;
 import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedName;
 import io.github.khopland.feedmark.FeedOptions;
+import io.github.khopland.feedmark.Feeds;
 import io.github.khopland.feedmark.PartitionStatus;
 import io.github.khopland.feedmark.PoisonPolicy;
 import io.github.khopland.feedmark.Position;
 import io.github.khopland.feedmark.ReplayStatus;
-import io.github.khopland.feedmark.VardeFeeds;
 import io.github.khopland.feedmark.source.Bounded;
 import io.github.khopland.feedmark.source.CursorCodec;
 import io.github.khopland.feedmark.source.CursorSource;
 import io.github.khopland.feedmark.source.FeedSource;
 import io.github.khopland.feedmark.source.LiveBridge;
 import io.github.khopland.feedmark.source.Page;
-import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-final class VardeFeedsIntegrationTest {
+final class FeedsIntegrationTest {
 
     private final List<String> receivedEvents = new CopyOnWriteArrayList<>();
     private final List<String> receivedReplayIds = new CopyOnWriteArrayList<>();
@@ -51,86 +46,63 @@ final class VardeFeedsIntegrationTest {
     private final AtomicBoolean failQueueCommit = new AtomicBoolean();
     private final AtomicBoolean poisonFixed = new AtomicBoolean();
 
-    private final VardeFeeds feeds = VardeFeeds.of(
+    @RegisterExtension
+    final FeedTester tester = FeedTester.of(
         new OrdersFeed(boundedSource),
         new BrokerFeed(queueSource, failQueueCommit, poisonFixed),
         new DlqFeed(dlqSource),
-        new LiveFeed(pubSubSource)
-    );
-
-    @RegisterExtension
-    final VardeExtension ext = VardeExtension.create()
-        .manualProcessing()
-        .configure(b -> b
-            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-            .configure(feeds)
-            .handler(new EventsHandler(receivedEvents, receivedReplayIds))
-            .handler(new QueueEventsHandler(receivedQueueEvents))
-            .handler(new LiveEventsHandler(receivedLiveEvents))
-        );
-
-    private void pollReady(String topicName) {
-        try (var _ = ext.tester().claimOnly(topicName)) {
-            ext.tester().awaitIdle();
-        }
-    }
+        new LiveFeed(pubSubSource));
 
     @Test
-    void cursorPagingFilterPauseResumeSeekAndReplayWithAutoStart() {
-        // Notice: no feeds.start() needed — auto-started by Varde.start()!
-        assertThat(feeds.isRunning()).isTrue();
+    void cursorPagingFilterPauseResumeSeekAndReplay() {
+        assertThat(tester.feeds().isRunning()).isTrue();
         boundedSource.append("e1", "skip-noise", "e2", "e3", "e4", "e5");
 
-        pollReady("feed.orders");
-        ext.tester().drainOnly(EventsHandler.class);
-        // "skip-noise" was filtered in memory before creating any Varde task
+        tester.read("orders");
+        // "skip-noise" was filtered in memory
         assertThat(receivedEvents).containsExactly("e1", "e2", "e3", "e4", "e5");
 
-        List<PartitionStatus> statuses = feeds.feed("orders").status().partitions();
+        List<PartitionStatus> statuses = tester.feed("orders").status().partitions();
         assertThat(statuses).hasSize(1);
         assertThat(statuses.getFirst().cursor()).isEqualTo("6");
         assertThat(statuses.getFirst().itemsIngested()).isEqualTo(5);
 
-        // All-filtered page still advances cursor without creating any tasks
+        // All-filtered page still advances cursor 
         boundedSource.append("skip-1", "skip-2");
-        ext.tester().advanceClock(Duration.ofSeconds(15));
-        pollReady("feed.orders");
-        assertThat(ext.varde().admin().topic(EventsHandler.class).stats().ready()).isZero();
-        assertThat(feeds.feed("orders").status().partitions().getFirst().cursor()).isEqualTo("8");
+        tester.advanceClock(Duration.ofSeconds(15));
+        tester.read("orders");
+        assertThat(receivedEvents).hasSize(5);
+        assertThat(tester.feed("orders").status().partitions().getFirst().cursor()).isEqualTo("8");
 
         // Pause prevents new entries from being read
-        feeds.feed("orders").pause();
+        tester.feed("orders").pause();
         boundedSource.append("e6");
-        ext.tester().advanceClock(Duration.ofSeconds(15));
-        pollReady("feed.orders");
-        ext.tester().drainOnly(EventsHandler.class);
+        tester.advanceClock(Duration.ofSeconds(15));
+        tester.read("orders");
         assertThat(receivedEvents).containsExactly("e1", "e2", "e3", "e4", "e5");
 
         // Resume picks up e6
-        feeds.feed("orders").resume();
-        pollReady("feed.orders");
-        ext.tester().drainOnly(EventsHandler.class);
+        tester.feed("orders").resume();
+        tester.read("orders");
         assertThat(receivedEvents).containsExactly("e1", "e2", "e3", "e4", "e5", "e6");
 
-        // Bounded range replay [2..4] replays e2 and e3 with REPLAY_HEADER without moving live cursor
-        String replayId = feeds.feed("orders").partition("0").replay(Position.cursor("2"), Position.cursor("4"));
-        pollReady("feed.orders");
-        ext.tester().drainOnly(EventsHandler.class);
+        // Bounded range replay [2..4] replays e2 and e3 with the id of the replay, without moving live cursor
+        String replayId = tester.feed("orders").partition("0").replay(Position.cursor("2"), Position.cursor("4"));
+        tester.read("orders");
         assertThat(receivedEvents).containsExactly("e1", "e2", "e3", "e4", "e5", "e6", "e2", "e3");
         assertThat(receivedReplayIds).containsExactly(replayId, replayId);
-        assertThat(feeds.feed("orders").status().partitions().getFirst().cursor()).isEqualTo("9");
+        assertThat(tester.feed("orders").status().partitions().getFirst().cursor()).isEqualTo("9");
 
-        List<ReplayStatus> allReplays = feeds.feed("orders").replays();
+        List<ReplayStatus> allReplays = tester.feed("orders").replays();
         assertThat(allReplays).hasSize(1);
         assertThat(allReplays.getFirst().state()).isEqualTo(ReplayStatus.State.COMPLETED);
         assertThat(allReplays.getFirst().itemsReplayed()).isEqualTo(2);
 
         // Seek back to 8 re-reads e6
-        feeds.feed("orders").partition("0").seek(Position.cursor("8"));
-        pollReady("feed.orders");
-        ext.tester().drainOnly(EventsHandler.class);
+        tester.feed("orders").partition("0").seek(Position.cursor("8"));
+        tester.read("orders");
         assertThat(receivedEvents).endsWith("e6");
-        assertThat(feeds.feed("orders").history(10)).isNotEmpty();
+        assertThat(tester.feed("orders").history(10)).isNotEmpty();
     }
 
     @Test
@@ -138,14 +110,13 @@ final class VardeFeedsIntegrationTest {
         queueSource.send("q1").send("q2");
         failQueueCommit.set(true);
 
-        pollReady("feed.broker");
+        tester.read("broker");
         assertThat(queueSource.size()).isEqualTo(2);
         assertThat(receivedQueueEvents).isEmpty();
 
         failQueueCommit.set(false);
-        ext.tester().advanceClock(Duration.ofSeconds(10));
-        pollReady("feed.broker");
-        ext.tester().drainOnly(QueueEventsHandler.class);
+        tester.advanceClock(Duration.ofSeconds(10));
+        tester.read("broker");
         assertThat(receivedQueueEvents).containsExactly("q1", "q2");
         assertThat(queueSource.size()).isZero();
     }
@@ -155,30 +126,28 @@ final class VardeFeedsIntegrationTest {
         queueSource.send("q1").send("poison-1").send("q2");
 
         // q1 before the poison is committed; the poison and q2 go back to the queue
-        pollReady("feed.broker");
-        ext.tester().drainOnly(QueueEventsHandler.class);
+        tester.read("broker");
         assertThat(receivedQueueEvents).containsExactly("q1");
         assertThat(queueSource.size()).isEqualTo(2);
         assertThat(queueSource.deadLetters()).isEmpty();
-        PartitionStatus failing = feeds.feed("broker").status().partitions().getFirst();
+        PartitionStatus failing = tester.feed("broker").status().partitions().getFirst();
         assertThat(failing.failing()).isTrue();
         assertThat(failing.failures()).isEqualTo(1);
         assertThat(failing.lastError()).contains("failed to filter or route").contains("routing boom");
 
         // Still failing on retry: nothing is lost or skipped
-        ext.tester().advanceClock(Duration.ofSeconds(10));
-        pollReady("feed.broker");
+        tester.advanceClock(Duration.ofSeconds(10));
+        tester.read("broker");
         assertThat(queueSource.size()).isEqualTo(2);
-        assertThat(feeds.feed("broker").status().partitions().getFirst().failures()).isEqualTo(2);
+        assertThat(tester.feed("broker").status().partitions().getFirst().failures()).isEqualTo(2);
 
         // "Deploy" a fix: the retry takes everything and the lane is healthy again
         poisonFixed.set(true);
-        ext.tester().advanceClock(Duration.ofMinutes(1));
-        pollReady("feed.broker");
-        ext.tester().drainOnly(QueueEventsHandler.class);
+        tester.advanceClock(Duration.ofMinutes(1));
+        tester.read("broker");
         assertThat(receivedQueueEvents).containsExactly("q1", "poison-1", "q2");
         assertThat(queueSource.size()).isZero();
-        PartitionStatus healthy = feeds.feed("broker").status().partitions().getFirst();
+        PartitionStatus healthy = tester.feed("broker").status().partitions().getFirst();
         assertThat(healthy.failing()).isFalse();
         assertThat(healthy.failures()).isZero();
         assertThat(healthy.lastError()).isNull();
@@ -188,25 +157,24 @@ final class VardeFeedsIntegrationTest {
     void skipFailingRejectsOnlyTheFailingDelivery() {
         queueSource.send("poison-1").send("q2");
 
-        pollReady("feed.broker");
-        assertThat(feeds.feed("broker").status().partitions().getFirst().failing()).isTrue();
+        tester.read("broker");
+        assertThat(tester.feed("broker").status().partitions().getFirst().failing()).isTrue();
         assertThat(queueSource.size()).isEqualTo(2);
 
-        feeds.feed("broker").skipFailing();
-        pollReady("feed.broker");
-        ext.tester().drainOnly(QueueEventsHandler.class);
+        tester.feed("broker").skipFailing();
+        tester.read("broker");
         assertThat(receivedQueueEvents).containsExactly("q2");
         assertThat(queueSource.deadLetters()).containsExactly("poison-1");
-        PartitionStatus status = feeds.feed("broker").status().partitions().getFirst();
+        PartitionStatus status = tester.feed("broker").status().partitions().getFirst();
         assertThat(status.failing()).isFalse();
         assertThat(status.itemsRejected()).isEqualTo(1);
-        assertThat(feeds.feed("broker").history(10)).extracting(h -> h.action()).contains("SKIP_FAILING", "SKIPPED_FAILING");
+        assertThat(tester.feed("broker").history(10)).extracting(h -> h.action()).contains("SKIP_FAILING", "SKIPPED_FAILING");
 
         // The allowance is used up: the next poison halts again
         queueSource.send("poison-2");
-        ext.tester().advanceClock(Duration.ofSeconds(10));
-        pollReady("feed.broker");
-        assertThat(feeds.feed("broker").status().partitions().getFirst().failing()).isTrue();
+        tester.advanceClock(Duration.ofSeconds(10));
+        tester.read("broker");
+        assertThat(tester.feed("broker").status().partitions().getFirst().failing()).isTrue();
         assertThat(queueSource.deadLetters()).containsExactly("poison-1");
     }
 
@@ -214,73 +182,48 @@ final class VardeFeedsIntegrationTest {
     void deadLetterPolicyRejectsPoisonAndKeepsGoing() {
         dlqSource.send("d1").send("poison-d").send("d2");
 
-        pollReady("feed.dlq");
-        ext.tester().drainOnly(QueueEventsHandler.class);
+        tester.read("dlq");
         assertThat(receivedQueueEvents).containsExactly("d1", "d2");
         assertThat(dlqSource.deadLetters()).containsExactly("poison-d");
         assertThat(dlqSource.size()).isZero();
-        PartitionStatus status = feeds.feed("dlq").status().partitions().getFirst();
+        PartitionStatus status = tester.feed("dlq").status().partitions().getFirst();
         assertThat(status.failing()).isFalse();
         assertThat(status.itemsRejected()).isEqualTo(1);
     }
 
     @Test
     void liveBridgeDeliversPushedMessages() {
-        pollReady("feed.live");
+        tester.read("live");
         pubSubSource.publish("price-1");
         pubSubSource.publish("price-2");
 
-        ext.tester().advanceClock(Duration.ofSeconds(10));
-        pollReady("feed.live");
-        ext.tester().drainOnly(LiveEventsHandler.class);
+        tester.advanceClock(Duration.ofSeconds(10));
+        tester.read("live");
         assertThat(receivedLiveEvents).containsExactly("price-1", "price-2");
     }
 
     @Test
-    void directDbWritersAndManualAutoStartFalse() throws Exception {
-        try (Connection conn = ext.dataSource().getConnection();
+    void directDbWritersInTheBackground() throws Exception {
+        try (Connection conn = tester.dataSource().getConnection();
              Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE IF NOT EXISTS direct_audit (val text NOT NULL)");
         }
 
         MemoryFeed<String> directSource = MemoryFeed.of();
         directSource.append(List.of("keep-1", "drop-me", "keep-2"));
-        List<String> topicSeen = new CopyOnWriteArrayList<>();
-
-        VardeFeeds deferred = VardeFeeds.builder()
-            .autoStart(false)
-            .handler(new DirectFeed(directSource))
-            .build();
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-            .schema("feed_direct_it")
-            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-            .configure(deferred)
-            .handler(new AlsoTopicHandler(topicSeen))
-            .build()) {
-            varde.start();
-            // autoStart(false) -> nothing has started or been ingested yet
-            assertThat(deferred.isRunning()).isFalse();
-            assertThat(readDirectAudit()).isEmpty();
-            assertThat(topicSeen).isEmpty();
-
-            // Explicit start() begins polling
-            deferred.start();
-            assertThat(deferred.isRunning()).isTrue();
-
-            long deadline = System.currentTimeMillis() + 5_000;
-            while (System.currentTimeMillis() < deadline && topicSeen.size() < 2) {
-                Thread.sleep(25);
+        try (Feeds node = tester.node(feeds -> feeds.handler(new DirectFeed(directSource)).readInBackground(true))) {
+            assertThat(node.isRunning()).isTrue();
+            long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+            while (System.nanoTime() < deadline && readDirectAudit().size() < 2) {
+                Thread.sleep(10);
             }
-
             assertThat(readDirectAudit()).containsExactly("keep-1", "keep-2");
-            assertThat(topicSeen).containsExactly("keep-1", "keep-2");
         }
     }
 
     private List<String> readDirectAudit() throws Exception {
         List<String> out = new ArrayList<>();
-        try (Connection conn = ext.dataSource().getConnection();
+        try (Connection conn = tester.dataSource().getConnection();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT val FROM direct_audit")) {
             while (rs.next()) {
@@ -290,82 +233,12 @@ final class VardeFeedsIntegrationTest {
         return out;
     }
 
-    // -------------------------------------------------------------------------
-    // Topic handlers
-    // -------------------------------------------------------------------------
-
-    @VardeName("events")
-    private static final class EventsHandler implements TopicHandler<String> {
-        private final List<String> events;
-        private final List<String> replayIds;
-
-        EventsHandler(List<String> events, List<String> replayIds) {
-            this.events = events;
-            this.replayIds = replayIds;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            events.add(task.payload());
-            String replay = task.headers().get(VardeFeeds.REPLAY_HEADER);
-            if (replay != null) {
-                replayIds.add(replay);
-            }
-            return Decision.success();
-        }
-    }
-
-    @VardeName("queue-events")
-    private static final class QueueEventsHandler implements TopicHandler<String> {
-        private final List<String> events;
-
-        QueueEventsHandler(List<String> events) {
-            this.events = events;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            events.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("live-events")
-    private static final class LiveEventsHandler implements TopicHandler<String> {
-        private final List<String> events;
-
-        LiveEventsHandler(List<String> events) {
-            this.events = events;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            events.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("also-topic")
-    private static final class AlsoTopicHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        AlsoTopicHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    // -------------------------------------------------------------------------
+// -------------------------------------------------------------------------
     // Feed handlers
     // -------------------------------------------------------------------------
 
-    @VardeName("orders")
-    private static final class OrdersFeed implements FeedHandler<String> {
+    @FeedName("orders")
+    private final class OrdersFeed implements FeedHandler<String> {
         private final BoundedListSource source;
 
         OrdersFeed(BoundedListSource source) {
@@ -389,12 +262,18 @@ final class VardeFeedsIntegrationTest {
 
         @Override
         public void onEntry(String entry, FeedContext ctx) {
-            ctx.push(EventsHandler.class, entry, entry);
+            String replayId = ctx.replayId();
+            ctx.afterCommit(() -> {
+                receivedEvents.add(entry);
+                if (replayId != null) {
+                    receivedReplayIds.add(replayId);
+                }
+            });
         }
     }
 
-    @VardeName("broker")
-    private static final class BrokerFeed implements FeedHandler<String> {
+    @FeedName("broker")
+    private final class BrokerFeed implements FeedHandler<String> {
         private final MemoryQueue<String> source;
         private final AtomicBoolean failCommit;
         private final AtomicBoolean poisonFixed;
@@ -420,15 +299,15 @@ final class VardeFeedsIntegrationTest {
             if (entry.startsWith("poison") && !poisonFixed.get()) {
                 throw new IllegalStateException("routing boom");
             }
-            ctx.push(QueueEventsHandler.class, entry, entry);
+            ctx.afterCommit(() -> receivedQueueEvents.add(entry));
             if (failCommit.get()) {
                 throw new SQLException("commit boom");
             }
         }
     }
 
-    @VardeName("dlq")
-    private static final class DlqFeed implements FeedHandler<String> {
+    @FeedName("dlq")
+    private final class DlqFeed implements FeedHandler<String> {
         private final MemoryQueue<String> source;
 
         DlqFeed(MemoryQueue<String> source) {
@@ -450,12 +329,12 @@ final class VardeFeedsIntegrationTest {
             if (entry.startsWith("poison")) {
                 throw new IllegalStateException("routing boom");
             }
-            ctx.push(QueueEventsHandler.class, entry, entry);
+            ctx.afterCommit(() -> receivedQueueEvents.add(entry));
         }
     }
 
-    @VardeName("live")
-    private static final class LiveFeed implements FeedHandler<String> {
+    @FeedName("live")
+    private final class LiveFeed implements FeedHandler<String> {
         private final MemoryPubSub<String> pubSubSource;
 
         LiveFeed(MemoryPubSub<String> pubSubSource) {
@@ -474,12 +353,12 @@ final class VardeFeedsIntegrationTest {
 
         @Override
         public void onEntry(String entry, FeedContext ctx) {
-            ctx.push(LiveEventsHandler.class, entry, entry);
+            ctx.afterCommit(() -> receivedLiveEvents.add(entry));
         }
     }
 
-    @VardeName("direct")
-    private static final class DirectFeed implements FeedHandler<String> {
+    @FeedName("direct")
+    private final class DirectFeed implements FeedHandler<String> {
         private final MemoryFeed<String> source;
 
         DirectFeed(MemoryFeed<String> source) {
@@ -507,7 +386,6 @@ final class VardeFeedsIntegrationTest {
                 for (String e : entries) {
                     ps.setString(1, e);
                     ps.addBatch();
-                    ctx.push(AlsoTopicHandler.class, e, e);
                 }
                 ps.executeBatch();
             }

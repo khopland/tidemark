@@ -9,8 +9,8 @@ public enum PoisonPolicy {
 
     /**
      * The default. What came before the failing entry is committed; the entry and what is after it are read again with
-     * backoff, or go back to the broker. The partition is marked failing ({@link PartitionStatus#failing()}, the {@code
-     * varde.feed.failing} gauge, and the feed health indicator) until a poll succeeds, typically once a fix is deployed.
+     * backoff, or go back to the broker. The partition is marked failing ({@link PartitionStatus#failing()})
+     * until a poll succeeds, typically once a fix is deployed.
      * {@link FeedClient#skipFailing()} rejects one failing entry to move on.
      */
     HALT,

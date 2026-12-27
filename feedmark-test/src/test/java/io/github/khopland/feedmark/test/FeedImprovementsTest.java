@@ -14,29 +14,24 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.feedmark.DedupScope;
 import io.github.khopland.feedmark.FeedContext;
 import io.github.khopland.feedmark.FeedDirection;
 import io.github.khopland.feedmark.FeedEvent;
 import io.github.khopland.feedmark.FeedFormat;
 import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedName;
 import io.github.khopland.feedmark.FeedObserver;
 import io.github.khopland.feedmark.FeedOptions;
 import io.github.khopland.feedmark.FeedPage;
 import io.github.khopland.feedmark.FeedPublication;
 import io.github.khopland.feedmark.FeedResponse;
+import io.github.khopland.feedmark.Feeds;
 import io.github.khopland.feedmark.PartitionStatus;
 import io.github.khopland.feedmark.PeekPage;
 import io.github.khopland.feedmark.PoisonPolicy;
 import io.github.khopland.feedmark.Position;
 import io.github.khopland.feedmark.PublishedFeed;
-import io.github.khopland.feedmark.VardeFeeds;
 import io.github.khopland.feedmark.source.AckSource;
 import io.github.khopland.feedmark.source.Bounded;
 import io.github.khopland.feedmark.source.CursorCodec;
@@ -51,7 +46,6 @@ import io.github.khopland.feedmark.source.SeeksToLatest;
 import io.github.khopland.feedmark.source.TimeSeekable;
 import io.github.khopland.feedmark.sql.JdbcFeedSource;
 import io.github.khopland.feedmark.sql.JdbcRow;
-import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -61,33 +55,27 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class FeedImprovementsTest {
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing();
+    final FeedTester tester = FeedTester.of();
 
     @Test
     void jdbcFeedSourceSupportsBackwardThenForwardWithoutSkippingOrDuplicating() throws Exception {
-        try (Connection conn = ext.dataSource().getConnection();
+        try (Connection conn = tester.dataSource().getConnection();
              Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE rev_events (id bigint PRIMARY KEY, payload text NOT NULL)");
             st.execute("INSERT INTO rev_events (id, payload) VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e')");
         }
 
         JdbcFeedSource<String> sqlSource = JdbcFeedSource.table(
-            ext.dataSource(), "rev_events", "id", rs -> rs.getString("payload"));
+            tester.dataSource(), "rev_events", "id", rs -> rs.getString("payload"));
         List<String> seen = new CopyOnWriteArrayList<>();
 
-        VardeFeeds feeds = VardeFeeds.of(new JdbcRevFeed(sqlSource, seen));
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .configure(feeds)
-                .build()) {
-            varde.start();
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true).handler(new JdbcRevFeed(sqlSource, seen)))) {
             waitUntil(() -> feeds.feed("jdbc-rev").status().partitions().stream().anyMatch(PartitionStatus::initialScanDone));
             // Backward pass includes the newest row (5:e) down to 1:a in reverse order
             assertThat(seen).containsExactly("5:e", "4:d", "3:c", "2:b", "1:a");
 
             // Insert new rows; forward pass picks up 6:f and 7:g with no duplicate 5:e
-            try (Connection conn = ext.dataSource().getConnection();
+            try (Connection conn = tester.dataSource().getConnection();
                  Statement st = conn.createStatement()) {
                 st.execute("INSERT INTO rev_events (id, payload) VALUES (6, 'f'), (7, 'g')");
             }
@@ -130,22 +118,16 @@ final class FeedImprovementsTest {
         List<String> processed = new CopyOnWriteArrayList<>();
         AtomicInteger filterPageCalls = new AtomicInteger();
 
-        VardeFeeds feeds = VardeFeeds.of(new RunDedupFeed(source, processed, filterPageCalls));
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .configure(feeds)
-                .build()) {
-            varde.start();
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true).handler(new RunDedupFeed(source, processed, filterPageCalls)))) {
             waitUntil(() -> feeds.feed("run-dedup").status().partitions().stream().anyMatch(PartitionStatus::initialScanDone));
             // Backward pass across 3 pages of 2: p1:6 and p2:5 kept, older p1:3, p2:2, p1:1 deduplicated
             assertThat(processed).containsExactly("p1:6", "p2:5");
             assertThat(filterPageCalls.get()).isGreaterThanOrEqualTo(3);
 
             // The pass ended, and its keys with it
-            try (Connection conn = ext.dataSource().getConnection();
+            try (Connection conn = tester.dataSource().getConnection();
                  PreparedStatement ps = conn.prepareStatement(
-                     "SELECT count(*) FROM " + ext.varde().schema() + ".feed_seen_key");
+                     "SELECT count(*) FROM feedmark.feed_seen_key");
                  ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 assertThat(rs.getInt(1)).isZero();
@@ -183,20 +165,9 @@ final class FeedImprovementsTest {
         List<String> skippedHandled = new CopyOnWriteArrayList<>();
         List<String> skippedDlq = new CopyOnWriteArrayList<>();
 
-        VardeFeeds feeds = VardeFeeds.builder()
-            .handler(new CursorDlqFeed(dlqSource))
-            .handler(new CursorSkipFeed(skipSource))
-            .build();
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .configure(feeds)
-                .handler(new OutTask(handled))
-                .handler(new DlqTask(dlqOut))
-                .handler(new SkipOutTask(skippedHandled))
-                .handler(new SkipDlqTask(skippedDlq))
-                .build()) {
-            varde.start();
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true)
+            .handler(new CursorDlqFeed(dlqSource, handled, dlqOut))
+            .handler(new CursorSkipFeed(skipSource, skippedHandled, skippedDlq)))) {
             waitUntil(() -> handled.size() == 2 && dlqOut.size() == 1);
             assertThat(handled).containsExactlyInAnyOrder("ok1", "ok2");
             assertThat(dlqOut).containsExactly("poison:bad payload");
@@ -244,21 +215,14 @@ final class FeedImprovementsTest {
             }
         };
 
-        VardeFeeds feeds = VardeFeeds.builder()
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true)
             .observer(observer)
-            .handler(new AutoStopFeed(source, attempts))
-            .build();
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .configure(feeds)
-                .build()) {
-            varde.start();
+            .handler(new AutoStopFeed(source, attempts)))) {
             waitUntil(() -> feeds.feed("auto-stop").status().partitions().stream().anyMatch(PartitionStatus::partitionPaused)
                 && outcomes.contains(FeedObserver.PollOutcome.STOPPED));
             PartitionStatus st = feeds.feed("auto-stop").status().partitions().getFirst();
             assertThat(st.partitionPaused()).isTrue();
-            assertThat(st.pausedBy()).isEqualTo("varde-auto-stop");
+            assertThat(st.pausedBy()).isEqualTo("auto-stop");
             assertThat(st.failures()).isEqualTo(2);
             assertThat(attempts.get()).isEqualTo(2);
             assertThat(outcomes).contains(FeedObserver.PollOutcome.FAILED, FeedObserver.PollOutcome.STOPPED);
@@ -284,7 +248,7 @@ final class FeedImprovementsTest {
             }
         };
 
-        VardeFeeds feeds = VardeFeeds.builder()
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true)
             .publish(FeedPublication.of(SeqEvents.class)
                 .serve("/api/seq", captureFormat)
                 .to("rev-sink", events -> {
@@ -292,16 +256,8 @@ final class FeedImprovementsTest {
                         relayed.add(e.position() + ":" + e.value());
                     }
                 })
-            )
-            .build();
-
-        SeqEvents publisher = feeds.publisher(SeqEvents.class);
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-                .schema(ext.varde().schema())
-                .configure(feeds)
-                .build()) {
-            varde.start();
+            ))) {
+            SeqEvents publisher = feeds.publisher(SeqEvents.class);
             publisher.append("k1", "e1");
             publisher.append("k2", "e2");
             publisher.append("k3", "e3");
@@ -355,11 +311,11 @@ final class FeedImprovementsTest {
         }
     }
 
-    @VardeName("seq-events")
+    @FeedName("seq-events")
     interface SeqEvents extends PublishedFeed<String> {}
 
-    @VardeName("jdbc-rev")
-    private static final class JdbcRevFeed implements FeedHandler<JdbcRow<String>> {
+    @FeedName("jdbc-rev")
+    private final class JdbcRevFeed implements FeedHandler<JdbcRow<String>> {
         private final JdbcFeedSource<String> source;
         private final List<String> seen;
 
@@ -389,8 +345,8 @@ final class FeedImprovementsTest {
         }
     }
 
-    @VardeName("run-dedup")
-    private static final class RunDedupFeed implements FeedHandler<String> {
+    @FeedName("run-dedup")
+    private final class RunDedupFeed implements FeedHandler<String> {
         private final MemoryFeed<String> source;
         private final List<String> processed;
         private final AtomicInteger filterPageCalls;
@@ -434,12 +390,16 @@ final class FeedImprovementsTest {
         }
     }
 
-    @VardeName("cursor-dlq")
-    private static final class CursorDlqFeed implements FeedHandler<String> {
+    @FeedName("cursor-dlq")
+    private final class CursorDlqFeed implements FeedHandler<String> {
         private final MemoryFeed<String> source;
+        private final List<String> handled;
+        private final List<String> dlqOut;
 
-        CursorDlqFeed(MemoryFeed<String> source) {
+        CursorDlqFeed(MemoryFeed<String> source, List<String> handled, List<String> dlqOut) {
             this.source = source;
+            this.handled = handled;
+            this.dlqOut = dlqOut;
         }
 
         @Override
@@ -455,24 +415,28 @@ final class FeedImprovementsTest {
         @Override
         public void onEntry(String entry, FeedContext ctx) {
             if (entry.equals("poison")) {
-                ctx.push(OutTask.class, "rollback", "should-rollback");
+                ctx.afterCommit(() -> handled.add("should-rollback"));
                 throw new IllegalArgumentException("bad payload");
             }
-            ctx.push(OutTask.class, entry, entry);
+            ctx.afterCommit(() -> handled.add(entry));
         }
 
         @Override
         public void onDeadLetter(String entry, Exception failure, FeedContext ctx) {
-            ctx.push(DlqTask.class, entry, entry + ":" + failure.getMessage());
+            ctx.afterCommit(() -> dlqOut.add(entry + ":" + failure.getMessage()));
         }
     }
 
-    @VardeName("cursor-skip")
-    private static final class CursorSkipFeed implements FeedHandler<String> {
+    @FeedName("cursor-skip")
+    private final class CursorSkipFeed implements FeedHandler<String> {
         private final MemoryFeed<String> source;
+        private final List<String> skippedHandled;
+        private final List<String> skippedDlq;
 
-        CursorSkipFeed(MemoryFeed<String> source) {
+        CursorSkipFeed(MemoryFeed<String> source, List<String> skippedHandled, List<String> skippedDlq) {
             this.source = source;
+            this.skippedHandled = skippedHandled;
+            this.skippedDlq = skippedDlq;
         }
 
         @Override
@@ -490,17 +454,17 @@ final class FeedImprovementsTest {
             if (entry.equals("bad")) {
                 throw new IllegalStateException("stuck here");
             }
-            ctx.push(SkipOutTask.class, entry, entry);
+            ctx.afterCommit(() -> skippedHandled.add(entry));
         }
 
         @Override
         public void onDeadLetter(String entry, Exception failure, FeedContext ctx) {
-            ctx.push(SkipDlqTask.class, entry, entry);
+            ctx.afterCommit(() -> skippedDlq.add(entry));
         }
     }
 
-    @VardeName("auto-stop")
-    private static final class AutoStopFeed implements FeedHandler<String> {
+    @FeedName("auto-stop")
+    private final class AutoStopFeed implements FeedHandler<String> {
         private final MemoryFeed<String> source;
         private final AtomicInteger attempts;
 
@@ -517,73 +481,13 @@ final class FeedImprovementsTest {
         @Override
         public void configure(FeedOptions.Builder options) {
             options.maxConsecutiveFailures(2)
-                .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(10), Duration.ofMillis(10)).forever());
+                .retryBackoff(Duration.ofMillis(10), Duration.ofMillis(10));
         }
 
         @Override
         public void onEntry(String entry, FeedContext ctx) {
             attempts.incrementAndGet();
             throw new IllegalStateException("fatal");
-        }
-    }
-
-    @VardeName("skip-out-task")
-    private static final class SkipOutTask implements TopicHandler<String> {
-        private final List<String> received;
-
-        SkipOutTask(List<String> received) {
-            this.received = received;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            received.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("skip-dlq-task")
-    private static final class SkipDlqTask implements TopicHandler<String> {
-        private final List<String> received;
-
-        SkipDlqTask(List<String> received) {
-            this.received = received;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            received.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("out-task")
-    private static final class OutTask implements TopicHandler<String> {
-        private final List<String> received;
-
-        OutTask(List<String> received) {
-            this.received = received;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            received.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("dlq-task")
-    private static final class DlqTask implements TopicHandler<String> {
-        private final List<String> received;
-
-        DlqTask(List<String> received) {
-            this.received = received;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            received.add(task.payload());
-            return Decision.success();
         }
     }
 }

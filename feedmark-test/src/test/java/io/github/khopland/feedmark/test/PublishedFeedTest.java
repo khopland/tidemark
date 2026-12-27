@@ -2,47 +2,37 @@ package io.github.khopland.feedmark.test;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 
-import io.github.khopland.varde.BatchTopicHandler;
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicScope;
-import io.github.khopland.varde.TransactionBinding;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeException;
 import io.github.khopland.feedmark.FeedContext;
 import io.github.khopland.feedmark.FeedEvent;
+import io.github.khopland.feedmark.FeedException;
 import io.github.khopland.feedmark.FeedHandler;
 import io.github.khopland.feedmark.FeedPublication;
 import io.github.khopland.feedmark.FeedSink;
+import io.github.khopland.feedmark.Feeds;
 import io.github.khopland.feedmark.PartitionStatus;
 import io.github.khopland.feedmark.Position;
 import io.github.khopland.feedmark.PublishedFeed;
 import io.github.khopland.feedmark.StartAt;
-import io.github.khopland.feedmark.VardeFeeds;
+import io.github.khopland.feedmark.TransactionBinding;
 import io.github.khopland.feedmark.source.FeedSource;
-import io.github.khopland.varde.junit.VardeExtension;
 
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -86,56 +76,39 @@ final class PublishedFeedTest {
     private static final String RELAY_B = "order-events-to-b";
     private static final String RELAY_NEW = "order-events-to-new";
 
-    /** The transaction of the calling thread that the engine joins. */
+    /** The transaction of the calling thread, which appends join. */
     private static final ScopedValue<CallersTransaction> TRANSACTION = ScopedValue.newInstance();
 
     private final RecordingSink a = new RecordingSink();
     private final RecordingSink b = new RecordingSink();
     private final RecordingSink onlyNew = new RecordingSink();
     private final MemoryFeed<String> inbound = MemoryFeed.of();
-    private final AtomicReference<TopicHandler<String>> work = new AtomicReference<>(_task -> Decision.success());
     private final AtomicReference<String> feedHandlerError = new AtomicReference<>();
 
-    private final VardeFeeds feeds = VardeFeeds.builder()
+    @RegisterExtension
+    final FeedTester tester = FeedTester.of(builder -> builder
+        .schema("orders_q")
         .keeperInterval(Duration.ofMillis(50))
+        .transactions(work -> TRANSACTION.isBound() && TRANSACTION.get().join(work))
         .publish(FeedPublication.of(OrderEvents.class)
             .to("a", a)
             .to("b", b)
             .to("new", onlyNew, StartAt.LATEST)
             .retention(Duration.ofDays(1)))
         .overrideFeedOptions(RELAY_A, o -> o.pageSize(2))
-        .build();
-    private final OrderEvents orderEvents = feeds.publisher(OrderEvents.class);
+        .handler(new InboundFeed()));
+    private Feeds feeds;
+    private OrderEvents orderEvents;
 
-    @RegisterExtension
-    final VardeExtension ext = VardeExtension.create()
-        .manualProcessing()
-        .configure(v -> {
-            feeds.register(new InboundFeed());
-            v.schema("orders_q").migrateSchema(true)
-                .transactionBinding(() -> TRANSACTION.isBound() ? Optional.of(TRANSACTION.get()) : Optional.empty())
-                .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-                .configure(feeds)
-                .handler(new WorkHandler())
-                .handler(new BatchHandler());
-        });
+    @BeforeEach
+    void publisher() {
+        feeds = tester.feeds();
+        orderEvents = feeds.publisher(OrderEvents.class);
+    }
 
     @Test
-    void taskAppendsOnlyWhenItSucceeds() {
-        AtomicBoolean fail = new AtomicBoolean(true);
-        work.set(task -> {
-            orderEvents.append(task.identifier(), "paid");
-            return fail.get() ? Decision.retry(new IllegalStateException("not yet")) : Decision.success();
-        });
-        ext.varde().push(WorkHandler.class, "order-1", "x");
-        try (var _ = ext.tester().claimOnly(WorkHandler.class)) {
-            ext.tester().awaitIdle();
-        }
-        poll(RELAY_A);
-        assertThat(a.events).isEmpty();
-
-        fail.set(false);
-        ext.tester().drainOnly(WorkHandler.class);
+    void aSinkIsGivenTheWholeEvent() {
+        orderEvents.append("order-1", "paid");
         poll(RELAY_A);
         assertThat(a.events).singleElement().satisfies(event -> {
             assertThat(event.feed()).isEqualTo("order-events");
@@ -152,12 +125,7 @@ final class PublishedFeedTest {
         List<String> values = IntStream.range(0, 50).mapToObj(i -> "v" + i).toList();
         orderEvents.appendAll(List.of(), value -> value);
         orderEvents.appendAll(values, value -> value.endsWith("7") ? null : "k-" + value);
-        work.set(task -> {
-            orderEvents.appendAll(List.of("first", "second"), _ -> task.identifier());
-            return Decision.success();
-        });
-        ext.varde().push(WorkHandler.class, "order-1", "x");
-        ext.tester().drainOnly(WorkHandler.class);
+        orderEvents.appendAll(List.of("first", "second"), _ -> "order-1");
         poll(RELAY_B);
         assertThat(b.values()).startsWith(values.toArray(String[]::new)).endsWith("first", "second").hasSize(52);
         assertThat(b.events.get(7).key()).isNull();
@@ -167,17 +135,8 @@ final class PublishedFeedTest {
     }
 
     @Test
-    void batchHandlerAppendsForTheTasksThatSucceed() {
-        ext.varde().push(BatchHandler.class, "good", "x");
-        ext.varde().push(BatchHandler.class, "bad", "x");
-        ext.tester().drainOnly(BatchHandler.class);
-        poll(RELAY_B);
-        assertThat(b.values()).containsExactly("from good");
-    }
-
-    @Test
     void connectionAppenderFollowsTheCallersTransaction() throws Exception {
-        try (Connection conn = ext.dataSource().getConnection()) {
+        try (Connection conn = tester.dataSource().getConnection()) {
             conn.setAutoCommit(false);
             orderEvents.on(conn).append(null, "rolled back");
             conn.rollback();
@@ -189,39 +148,43 @@ final class PublishedFeedTest {
     }
 
     @Test
-    void appendJoinsTheCallersTransactionAndReleasesItsConnection() throws Exception {
-        try (Connection conn = ext.dataSource().getConnection()) {
+    void appendJoinsTheCallersTransaction() throws Exception {
+        try (Connection conn = tester.dataSource().getConnection()) {
             conn.setAutoCommit(false);
             CallersTransaction transaction = new CallersTransaction(conn);
             ScopedValue.where(TRANSACTION, transaction).run(() -> orderEvents.append(null, "rolled back"));
             conn.rollback();
+            transaction.joined.clear();
             ScopedValue.where(TRANSACTION, transaction).run(() -> orderEvents.append(null, "committed"));
             conn.commit();
-            assertThat(transaction.acquired).hasValue(2);
-            assertThat(transaction.released).hasValue(2);
+            poll(RELAY_B);
+            orderEvents.in(transaction).append(null, "in one that is named");
+            assertThat(tester.dataSource().getConnection()).satisfies(other -> {
+                try (other; var rs = other.createStatement().executeQuery("SELECT count(*) FROM orders_q.feed_event")) {
+                    rs.next();
+                    assertThat(rs.getInt(1)).as("events that others see").isEqualTo(1);
+                }
+            });
+            conn.commit();
+            transaction.joined.forEach(work -> work.wakeReaders(true));
         }
-        poll(RELAY_B);
-        assertThat(b.values()).containsExactly("committed");
+        awaitWoken(RELAY_B, () -> b.events.size() == 2);
+        assertThat(b.values()).containsExactly("committed", "in one that is named");
     }
 
     @Test
-    void aTaskOfAnotherEngineDoesNotCarryTheEvent() {
-        try (Varde other = Varde.builder(ext.dataSource()).build()) {
-            work.set(task -> {
-                TopicScope.run(other, task, () -> orderEvents.append(null, "at once"));
-                orderEvents.append(null, "with the task");
-                return Decision.deadLetter(new IllegalStateException("fails"));
-            });
-            ext.varde().push(WorkHandler.class, "t", "x");
-            ext.tester().drainOnly(WorkHandler.class);
-        }
+    void aTransactionThatCannotTakeAnEventRefusesIt() {
+        PublishedFeed<String> refused = orderEvents.in(_ -> {
+            throw new IllegalStateException("this transaction is read-only");
+        });
+        assertThatThrownBy(() -> refused.append(null, "lost")).hasStackTraceContaining("this transaction is read-only");
         poll(RELAY_B);
-        assertThat(b.values()).containsExactly("at once");
+        assertThat(b.values()).isEmpty();
     }
 
     @Test
     void eventsThatCommitOutOfOrderAreNeitherSkippedNorHeldBack() throws Exception {
-        try (Connection slow = ext.dataSource().getConnection()) {
+        try (Connection slow = tester.dataSource().getConnection()) {
             slow.setAutoCommit(false);
             orderEvents.on(slow).append("k", "appended first, committed last");
             orderEvents.append("k", "committed first");
@@ -245,7 +208,7 @@ final class PublishedFeedTest {
                 String key = "k" + w;
                 writing.add(pool.submit(() -> {
                     for (int i = 0; i < each; i++) {
-                        try (Connection conn = ext.dataSource().getConnection()) {
+                        try (Connection conn = tester.dataSource().getConnection()) {
                             conn.setAutoCommit(false);
                             orderEvents.on(conn).append(key, key + ":" + i);
                             Thread.sleep(ThreadLocalRandom.current().nextInt(4));
@@ -322,7 +285,7 @@ final class PublishedFeedTest {
         orderEvents.append(null, "e1");
         orderEvents.append(null, "e2");
         poll(RELAY_B);
-        ext.tester().advanceClock(Duration.ofHours(25));
+        tester.advanceClock(Duration.ofHours(25));
         awaitTrimmed(2);
         orderEvents.append(null, "e3");
 
@@ -361,37 +324,20 @@ final class PublishedFeedTest {
 
     @Test
     void aFeedThatIsAppendedToButNotPublishedFailsTheStart() {
-        VardeFeeds incomplete = VardeFeeds.builder().build();
-        incomplete.publisher(Unpublished.class); // the publication may still be registered
-        try (Varde varde = Varde.builder(ext.dataSource()).configure(incomplete).build()) {
-            assertThatThrownBy(varde::start).hasStackTraceContaining("add a FeedPublication of Unpublished");
+        try (Feeds incomplete = Feeds.builder(tester.dataSource()).build()) {
+            incomplete.publisher(Unpublished.class); // the publication may still be registered
+            assertThatThrownBy(incomplete::start).hasStackTraceContaining("add a FeedPublication of Unpublished");
         }
     }
 
     @Test
     void appendRefusesWhereTheEventWouldBeLostOrRepeated() {
-        AtomicReference<String> hookError = new AtomicReference<>();
-        work.set(task -> {
-            task.onCommit(conn -> {
-                try {
-                    orderEvents.append(null, "lost");
-                } catch (IllegalStateException e) {
-                    hookError.set(e.getMessage());
-                }
-                orderEvents.on(conn).append(null, "from hook");
-            });
-            return Decision.success();
-        });
-        ext.varde().push(WorkHandler.class, "t", "x");
-        ext.tester().drainOnly(WorkHandler.class);
-        assertThat(hookError.get()).contains("onCommit hook").contains("on(connection).append");
-
         inbound.append(List.of("in"));
         poll("inbound");
-        assertThat(feedHandlerError.get()).contains("FeedHandler").contains("on(connection).append");
+        assertThat(feedHandlerError.get()).contains("FeedHandler").contains("on(ctx.connection()).append");
 
         poll(RELAY_B);
-        assertThat(b.values()).containsExactly("from hook", "from feed handler");
+        assertThat(b.values()).containsExactly("from feed handler");
     }
 
     @Test
@@ -408,7 +354,7 @@ final class PublishedFeedTest {
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("already goes to 'a'");
         assertThatThrownBy(() -> FeedPublication.of(OrderEvents.class).to("No Spaces", a))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> VardeFeeds.builder()
+        assertThatThrownBy(() -> Feeds.builder(tester.dataSource())
             .publish(FeedPublication.of(OrderEvents.class))
             .publish(FeedPublication.of(OrderEvents.class))
             .build()).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Duplicate published feed");
@@ -420,7 +366,7 @@ final class PublishedFeedTest {
         while (System.nanoTime() < deadline) {
             try {
                 feeds.sink(OrderEvents.class, "b").partition(FeedSource.SINGLE).peek(Position.cursor(Long.toString(position - 1)), 1);
-            } catch (VardeException deleted) {
+            } catch (FeedException deleted) {
                 return;
             }
             Thread.sleep(20);
@@ -430,23 +376,25 @@ final class PublishedFeedTest {
 
     private void poll(String feed) {
         feeds.feed(feed).pollNow(); // rather than at its next scheduled poll
-        try (var _ = ext.tester().claimOnly("feed." + feed)) {
-            ext.tester().awaitIdle();
+        tester.read(feed);
+    }
+
+    /** For a sink that fails, or a keeper that does something. */
+    private void pollUntil(String feed, BooleanSupplier done) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (!done.getAsBoolean()) {
+            assertThat(System.nanoTime()).as("polled %s for 10 s", feed).isLessThan(deadline);
+            poll(feed);
+            Thread.sleep(20);
         }
     }
 
-    /**
-     * For a sink that fails, which {@link #poll} may wait for in vain: an append can queue a second poll behind
-     * the one backing off, and that one is ready but not run until the first succeeds.
-     */
-    private void pollUntil(String feed, BooleanSupplier done) throws InterruptedException {
+    /** Doesn't ask for a poll itself. */
+    private void awaitWoken(String feed, BooleanSupplier done) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        try (var _ = ext.tester().claimOnly("feed." + feed)) {
-            while (!done.getAsBoolean()) {
-                assertThat(System.nanoTime()).as("polled %s for 10 s", feed).isLessThan(deadline);
-                feeds.feed(feed).pollNow();
-                Thread.sleep(20);
-            }
+        while (!done.getAsBoolean() && System.nanoTime() < deadline) {
+            tester.read(feed);
+            Thread.sleep(5);
         }
     }
 
@@ -454,53 +402,17 @@ final class PublishedFeedTest {
         return feeds.sink(OrderEvents.class, sink).status().partitions().getFirst().lastError();
     }
 
-    /** Counts how often its connection is borrowed and given back. */
-    private static final class CallersTransaction implements TransactionBinding.ActiveTransaction {
-        private final Connection connection;
-        private final AtomicInteger acquired = new AtomicInteger();
-        private final AtomicInteger released = new AtomicInteger();
-
+    /** A transaction that somebody else commits, and what was appended in it. */
+    private record CallersTransaction(Connection connection, List<Work> joined) implements TransactionBinding {
         CallersTransaction(Connection connection) {
-            this.connection = connection;
+            this(connection, new ArrayList<>());
         }
 
         @Override
-        public Optional<Connection> connection() {
-            acquired.incrementAndGet();
-            return Optional.of(connection);
-        }
-
-        @Override
-        public void release(Connection connection) {
-            released.incrementAndGet();
-        }
-
-        @Override
-        public void afterCommit(Runnable action) {}
-    }
-
-    final class WorkHandler implements TopicHandler<String> {
-        @Override
-        public Decision handle(Task<String> task) throws Exception {
-            return work.get().handle(task);
-        }
-    }
-
-    final class BatchHandler implements BatchTopicHandler<String> {
-        @Override
-        public void configure(TopicOptions.Builder options) {
-            options.batchSize(10);
-        }
-
-        @Override
-        public Map<Long, Decision> handle(List<Task<String>> tasks) {
-            Map<Long, Decision> decisions = new HashMap<>();
-            for (Task<String> task : tasks) {
-                orderEvents.from(task).append(task.identifier(), "from " + task.identifier());
-                decisions.put(task.id(), task.identifier().equals("good")
-                    ? Decision.success() : Decision.deadLetter(new IllegalStateException("bad")));
-            }
-            return decisions;
+        public boolean join(Work work) throws SQLException {
+            work.run(connection);
+            joined.add(work);
+            return true;
         }
     }
 

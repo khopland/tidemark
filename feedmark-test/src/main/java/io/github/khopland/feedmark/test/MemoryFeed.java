@@ -20,8 +20,7 @@ import org.jspecify.annotations.Nullable;
  *
  * <pre>{@code
  * MemoryFeed<OrderEvent> events = MemoryFeed.of();
- * VardeFeeds feeds = VardeFeeds.of(new OrdersFeed(events)); // a FeedHandler whose source() returns events
- * Varde varde = Varde.builder(dataSource).configure(feeds).handler(new OrderEventsHandler()).build();
+ * FeedTester tester = FeedTester.of(new OrdersFeed(events)); // a FeedHandler whose source() returns events
  * events.append(new OrderEvent("order-1", "placed"));
  * }</pre>
  *

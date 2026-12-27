@@ -18,7 +18,7 @@ import io.github.khopland.feedmark.source.Delivery;
  *
  * <pre>{@code
  * MemoryQueue<Order> orders = MemoryQueue.of(Duration.ofSeconds(30));
- * VardeFeeds feeds = VardeFeeds.of(new OrdersFeed(orders)); // a FeedHandler whose source() returns orders
+ * FeedTester tester = FeedTester.of(new OrdersFeed(orders)); // a FeedHandler whose source() returns orders
  * orders.send(new Order("o-1"));
  * }</pre>
  *

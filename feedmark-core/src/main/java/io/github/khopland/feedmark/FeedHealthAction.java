@@ -2,10 +2,10 @@ package io.github.khopland.feedmark;
 
 
 /**
- * How a feed's trouble affects aggregate health checks such as Spring Boot Actuator's
- * {@code VardeFeedHealthIndicator}. {@link FeedOptions#healthOnError()} applies it to failing partitions once
- * {@link FeedOptions#healthGracePeriod()} has passed, and {@link FeedOptions#healthOnPause()} to a paused feed or
- * unfinished paused partition once {@link FeedOptions#pauseGracePeriod()} has passed.
+ * How a feed's trouble affects aggregate health checks of the application. This library only carries the setting, for whoever
+ * makes such a check from {@link FeedAdmin#statuses()}. {@link FeedOptions#healthOnError()} applies to failing partitions once
+ * {@link FeedOptions#healthGracePeriod()} has passed, and {@link FeedOptions#healthOnPause()} to a paused feed or unfinished
+ * paused partition once {@link FeedOptions#pauseGracePeriod()} has passed.
  */
 public enum FeedHealthAction {
 

@@ -2,81 +2,98 @@ package io.github.khopland.feedmark;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-
-import io.github.khopland.varde.Insertion;
-import io.github.khopland.varde.KeyTopicSpec;
-import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeException;
+import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
 
 /**
- * What {@link FeedHandler#onEntry(Object, FeedContext)} and {@link FeedHandler#onPage(List, FeedContext)} write with.
- * Tasks pushed here and SQL on {@link #connection()} commit together with the feed's new position, or, for an
+ * What {@link FeedHandler#onEntry(Object, FeedContext)} and {@link FeedHandler#onPage(List, FeedContext)} write with. SQL on
+ * {@link #connection()} commits together with the feed's new position, or, for an
  * {@link io.github.khopland.feedmark.source.AckSource}, before the deliveries are acknowledged.
  */
 public final class FeedContext {
 
-    private final String partition;
-    private final FeedTx tx;
+    /** Work in the transaction of a page. */
+    @FunctionalInterface
+    public interface SqlWork {
+        void run(Connection conn) throws Exception;
+    }
 
-    FeedContext(String partition, FeedTx tx) {
-        this.partition = partition;
+    private final FeedRow row;
+    private final FeedTx tx;
+    private final Map<Class<?>, Function<FeedContext, ?>> makers;
+    private final Map<Class<?>, Object> made = new HashMap<>();
+
+    FeedContext(FeedRow row, FeedTx tx, Map<Class<?>, Function<FeedContext, ?>> makers) {
+        this.row = row;
         this.tx = tx;
+        this.makers = makers;
+    }
+
+    /** The name of the feed. */
+    public String feed() {
+        return row.feed();
     }
 
     /** The partition, or the lane of an acknowledged feed, that is being read. */
     public String partition() {
-        return partition;
+        return row.reads();
+    }
+
+    /** The id of the {@linkplain FeedClient#replay replay} that is being read, or null when it isn't one. */
+    public @Nullable String replayId() {
+        return row.replayId();
     }
 
     /**
      * The connection whose transaction moves the feed. It is taken from the pool on the first call, so a handler that
-     * only pushes tasks holds none while it runs. Do not commit, roll back or close it.
+     * doesn't ask for it holds none while it runs. Do not commit, roll back or close it.
      */
     public Connection connection() {
         try {
             return tx.forHandler();
         } catch (SQLException e) {
-            throw new VardeException("Failed to open a connection for a feed", e);
+            throw new FeedException("Failed to open a connection for a feed", e);
         }
     }
 
-    /** Pushes a task with {@link Insertion#APPEND}. */
-    public <T> void push(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
-        add(TaskDraft.of(topic, identifier, payload));
+    /**
+     * Runs {@code work} in the transaction that moves the feed, once the handler has returned. It is dropped if the handler
+     * fails or its entries are handled again. A page that only writes in this way holds no connection while its handler runs.
+     *
+     * <p>Unlike what is written on {@link #connection()}, it may be lost in a crash of the database, though only together with
+     * the position, and the page is then read again.
+     */
+    public void beforeCommit(SqlWork work) {
+        tx.beforeCommit(Objects.requireNonNull(work, "work"));
     }
 
-    /** Pushes a task without a payload with {@link Insertion#APPEND}. */
-    public void push(Class<? extends KeyTopicSpec> topic, String identifier) {
-        add(TaskDraft.of(topic, identifier));
+    /**
+     * Runs {@code action} once the page has committed. That is best effort: it doesn't run if the node stops first, and what it
+     * throws is logged.
+     */
+    public void afterCommit(Runnable action) {
+        tx.afterCommit(Objects.requireNonNull(action, "action"));
     }
 
-    /** Pushes a task with {@link Insertion#REPLACE}. */
-    public <T> void replace(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
-        add(TaskDraft.builder(topic, identifier).payload(payload).replace().build());
-    }
-
-    /** Pushes a task without a payload with {@link Insertion#REPLACE}. */
-    public void replace(Class<? extends KeyTopicSpec> topic, String identifier) {
-        add(TaskDraft.builder(topic, identifier).replace().build());
-    }
-
-    /** Pushes a task with {@link Insertion#COALESCE}. */
-    public <T> void coalesce(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
-        add(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
-    }
-
-    /** Pushes a task without a payload with {@link Insertion#COALESCE}. */
-    public void coalesce(Class<? extends KeyTopicSpec> topic, String identifier) {
-        add(TaskDraft.builder(topic, identifier).coalesce().build());
-    }
-
-    /** Pushes a task with any option, from {@link TaskDraft#builder}. */
-    public void add(TaskDraft<?> draft) {
-        tx.add(Objects.requireNonNull(draft, "draft"));
+    /**
+     * What {@link Feeds.Builder#context} makes for this type. It is made once for each context, and so for the entries that
+     * commit or are undone together.
+     */
+    public <T> T get(Class<T> type) {
+        Object found = made.get(type);
+        if (found == null) {
+            Function<FeedContext, ?> maker = makers.get(type);
+            if (maker == null) {
+                throw new IllegalStateException("Nothing makes a " + type.getName() + "; add it with Feeds.Builder.context(...)");
+            }
+            found = Objects.requireNonNull(maker.apply(this), type.getName());
+            made.put(type, found);
+        }
+        return type.cast(found);
     }
 }

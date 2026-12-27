@@ -14,15 +14,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.feedmark.FeedContext;
 import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedName;
 import io.github.khopland.feedmark.FeedObserver;
 import io.github.khopland.feedmark.FeedOptions;
+import io.github.khopland.feedmark.Feeds;
 import io.github.khopland.feedmark.PartitionStatus;
 import io.github.khopland.feedmark.PoisonPolicy;
-import io.github.khopland.feedmark.VardeFeeds;
 import io.github.khopland.feedmark.source.CursorCodec;
 import io.github.khopland.feedmark.source.CursorSource;
 import io.github.khopland.feedmark.source.FeedSource;
@@ -30,7 +29,6 @@ import io.github.khopland.feedmark.source.Page;
 import io.github.khopland.feedmark.web.HttpApiSource;
 import io.github.khopland.feedmark.web.HttpOption;
 import io.github.khopland.feedmark.web.HttpTransport;
-import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -44,11 +42,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Timeout(120)
 final class FeedErrorsTest {
 
-    private EmbeddedVardePostgres.TestDatabase db;
+    private TestDatabase db;
 
     @BeforeEach
     void createDatabase() {
-        db = EmbeddedVardePostgres.createDatabase();
+        db = TestDatabase.create();
     }
 
     @AfterEach
@@ -56,18 +54,22 @@ final class FeedErrorsTest {
         db.close();
     }
 
-    private Varde start(VardeFeeds feeds) {
-        Varde varde = Varde.builder(db.dataSource()).migrateSchema(false).configure(feeds).build();
-        varde.start();
-        return varde;
+    private Feeds start(FeedHandler<?> handler) {
+        return start(Feeds.builder(db.dataSource()).handler(handler));
+    }
+
+    private static Feeds start(Feeds.Builder builder) {
+        Feeds feeds = builder.build();
+        feeds.start();
+        return feeds;
     }
 
     /** Handles entries, but not "bad" ones. */
-    @VardeName("strict")
+    @FeedName("strict")
     private record Strict(FeedSource source, PoisonPolicy poison, CountDownLatch failed, List<String> handled) implements FeedHandler<String> {
         @Override
         public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofMillis(20)).poisonPolicy(poison);
+            options.pollInterval(Duration.ofMillis(20)).retryBackoff(Duration.ofMillis(20), Duration.ofMillis(20)).poisonPolicy(poison);
         }
 
         @Override
@@ -84,7 +86,7 @@ final class FeedErrorsTest {
         return new Strict(source, poison, new CountDownLatch(failures), new CopyOnWriteArrayList<>());
     }
 
-    private static PartitionStatus status(VardeFeeds feeds) {
+    private static PartitionStatus status(Feeds feeds) {
         return feeds.feed("strict").status().partitions().getFirst();
     }
 
@@ -99,8 +101,7 @@ final class FeedErrorsTest {
     @Test
     void anErrorInAHandlerShowsAsAFailure() throws Exception {
         Strict handler = strict(MemoryFeed.<String>of().append("bad"), PoisonPolicy.HALT, 2);
-        VardeFeeds feeds = VardeFeeds.of(handler);
-        try (Varde _ = start(feeds)) {
+        try (Feeds feeds = start(handler)) {
             assertThat(handler.failed.await(30, TimeUnit.SECONDS)).as("it is tried again").isTrue();
             PartitionStatus status = status(feeds);
             assertThat(status.failing()).isTrue();
@@ -112,8 +113,7 @@ final class FeedErrorsTest {
     @Test
     void anEntryThatGivesAnErrorIsRejectedAlone() throws Exception {
         Strict handler = strict(MemoryFeed.<String>of().append(List.of("a", "bad", "b")), PoisonPolicy.DEAD_LETTER, 1);
-        VardeFeeds feeds = VardeFeeds.of(handler);
-        try (Varde _ = start(feeds)) {
+        try (Feeds feeds = start(handler)) {
             await(() -> status(feeds).itemsRejected() == 1);
             assertThat(handler.handled).contains("a", "b");
             assertThat(status(feeds).failing()).isFalse();
@@ -129,8 +129,7 @@ final class FeedErrorsTest {
             }
             return text;
         }), PoisonPolicy.DEAD_LETTER, 1);
-        VardeFeeds feeds = VardeFeeds.of(handler);
-        try (Varde _ = start(feeds)) {
+        try (Feeds feeds = start(handler)) {
             await(() -> queue.size() == 0);
             assertThat(handler.handled).containsExactly("a", "b");
             assertThat(status(feeds).itemsRejected()).isEqualTo(1);
@@ -172,7 +171,7 @@ final class FeedErrorsTest {
     @Test
     void newPartitionsAreFoundAfterAnErrorWhileListingThem() throws Exception {
         Strict handler = strict(new Growing(), PoisonPolicy.HALT, 0);
-        try (Varde _ = start(VardeFeeds.builder().keeperInterval(Duration.ofMillis(20)).handler(handler).build())) {
+        try (Feeds _ = start(Feeds.builder(db.dataSource()).keeperInterval(Duration.ofMillis(20)).handler(handler))) {
             await(() -> handler.handled.contains("entry of 1"));
         }
     }
@@ -201,8 +200,7 @@ final class FeedErrorsTest {
         };
         MemoryFeed<String> source = MemoryFeed.of();
         Strict handler = strict(source, PoisonPolicy.HALT, 0);
-        VardeFeeds feeds = VardeFeeds.builder().handler(handler).observer(failing).observer(recording).build();
-        try (Varde varde = start(feeds)) {
+        try (Feeds feeds = start(Feeds.builder(db.dataSource()).handler(handler).observer(failing).observer(recording))) {
             for (int i = 0; i < 20; i++) {
                 int read = i;
                 source.append("e" + i);
@@ -210,8 +208,7 @@ final class FeedErrorsTest {
             }
             await(() -> outcomes.contains(FeedObserver.PollOutcome.PROCESSED));
             assertThat(outcomes).doesNotContain(FeedObserver.PollOutcome.FAILED);
-            assertThat(varde.admin().topic("feed.strict").queuedTasks(null, 0, 10))
-                .allSatisfy(task -> assertThat(task.failures()).isZero());
+            assertThat(status(feeds).failures()).isZero();
         }
     }
 
@@ -239,7 +236,7 @@ final class FeedErrorsTest {
         String address = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
         CursorSource<String, Long> api = HttpApiSource.of((_, _) -> URI.create(address), CursorCodec.number(), 0L,
             (body, _) -> Page.last(List.of(body), 1L), HttpOption.transport(PATIENT), HttpOption.timeout(Duration.ofMillis(200)));
-        // Asks for the beginning while Varde starts
+        // Asks for the beginning while the feeds start
         FeedSource source = new CursorSource<String, Long>() {
             @Override
             public CursorCodec<Long> cursors() {
@@ -258,7 +255,7 @@ final class FeedErrorsTest {
         };
         CountDownLatch started = new CountDownLatch(1);
         Thread main = Thread.ofPlatform().daemon().start(() -> {
-            try (Varde _ = start(VardeFeeds.of(strict(source, PoisonPolicy.HALT, 0)))) {
+            try (Feeds _ = start(strict(source, PoisonPolicy.HALT, 0))) {
                 started.countDown();
             }
         });

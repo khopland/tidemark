@@ -15,9 +15,7 @@ import java.util.Objects;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.engine.Db;
-import io.github.khopland.varde.engine.SqlSchema;
-import io.github.khopland.varde.junit.VardeExtension;
+import io.github.khopland.feedmark.test.FeedTester;
 
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -47,6 +45,7 @@ final class FeedStatementPlanTest {
     /** More than any statement needs. The pages alone don't tell when one reads {@link #ALL}, since the rows here are small. */
     private static final int MOST_ROWS = 3 * FeedStore.BATCH;
     private static final String FEED = "f1";
+    private static final Duration LEASE = Duration.ofMinutes(5);
 
     @FunctionalInterface
     private interface Work {
@@ -60,22 +59,22 @@ final class FeedStatementPlanTest {
     private record Cost(long scans, long rows, long pages) {}
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing()
-        .configure(b -> b.configure(VardeFeeds.builder().autoStart(false).build()));
+    final FeedTester tester = FeedTester.of();
 
     @ParameterizedTest
     @EnumSource
     void statementsReadFewPages(Statistics statistics) throws Exception {
-        String schema = ext.varde().schema();
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            FeedStore store = new FeedStore(only(conn), SqlSchema.of(schema), new Db(() -> Duration.ZERO));
+        String schema = "feedmark";
+        try (Connection conn = tester.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            FeedStore store = new FeedStore(new Db(only(conn), schema, () -> Duration.ZERO));
             for (String table : List.of("feed", "feed_seen_key", "feed_event")) {
                 st.execute("ALTER TABLE " + schema + "." + table + " SET (autovacuum_enabled = false)");
             }
             st.execute("ANALYZE");
             st.execute("INSERT INTO " + schema + ".feed (feed_name, partition_name, cursor_value) SELECT 'f' || f, CASE WHEN p > 0 THEN 'p' || p"
                 + " ELSE '' END, CASE WHEN p > 0 THEN '0' END FROM generate_series(1, 200) f, generate_series(0, 50) p");
-            FeedRow row = Objects.requireNonNull(store.row(FEED, "p1"));
+            FeedStore.Claimed claimed = store.claim(Map.of(FEED, 1), LEASE).taken().getFirst();
+            FeedRow row = claimed.row();
             long log = Objects.requireNonNull(store.row(FEED, "")).id();
             st.execute("INSERT INTO " + schema + ".feed_seen_key (scope, seen_at, dedup_key) SELECT s, now() - interval '1 day' * (i % 100), 'k' || i"
                 + " FROM unnest(ARRAY[" + row.id() + ", " + (row.id() + 1) + "]) s, generate_series(1, " + ALL + ") i");
@@ -90,7 +89,7 @@ final class FeedStatementPlanTest {
                 st.execute("UPDATE pg_class SET reltuples = 0, relpages = pg_relation_size(oid) / 8192 WHERE relname LIKE 'feed\\_%' AND relname NOT IN ('feed_pkey', 'feed_name_uq')");
             }
             SoftAssertions soft = new SoftAssertions();
-            statements(store, row, log).forEach((name, hot) -> {
+            statements(store, claimed, log).forEach((name, hot) -> {
                 try {
                     Cost before = counts(st, schema);
                     hot.work.run(conn);
@@ -106,14 +105,18 @@ final class FeedStatementPlanTest {
         }
     }
 
-    private static Map<String, Hot> statements(FeedStore store, FeedRow row, long log) {
+    private static Map<String, Hot> statements(FeedStore store, FeedStore.Claimed claimed, long log) {
+        FeedRow row = claimed.row();
         FeedStep<String> step = new FeedStep<>(List.of("e"), "1", null, null, false, false, true, false, false, true);
         List<String> keys = IntStream.range(0, PAGE).mapToObj(i -> "k" + i * 7).toList();
         Map<String, Hot> hot = new LinkedHashMap<>();
         hot.put("read a partition", new Hot(10, _ -> store.row(FEED, "p1")));
+        hot.put("take partitions", new Hot(400, _ -> assertThat(store.claim(Map.of(FEED, 4), LEASE).taken()).hasSize(4)));
+        hot.put("find nothing to take", new Hot(300, _ -> assertThat(store.claim(Map.of(FEED, 0), LEASE).taken()).isEmpty()));
+        hot.put("renew a lease", new Hot(20, _ -> assertThat(store.renew(Map.of(claimed.lease(), row.id()), LEASE)).hasSize(1)));
         hot.put("claim keys", new Hot(1_400, conn -> store.claimKeys(conn, row, keys, Duration.ofDays(1))));
-        hot.put("move on", new Hot(60, _ -> assertThat(store.advance(null, row, step, 1, 0, true, false)).isNotNull()));
-        hot.put("forget the keys of a run", new Hot(10, _ -> store.endRun(row)));
+        hot.put("move on", new Hot(60, _ -> assertThat(store.advance(null, row, claimed.lease(), step, 1, 0, true, false)).isNotNull()));
+        hot.put("forget the keys of a run", new Hot(10, _ -> store.endRun(row, claimed.lease())));
         hot.put("go through old keys", new Hot(8_000, _ -> assertThat(store.pruneKeys(row, "", Duration.ofDays(50))).isNotNull()));
         hot.put("append an event", new Hot(12, _ -> store.append(null, log, "text", List.of("k"), List.of(new byte[1]))));
         hot.put("append events", new Hot(550, _ -> store.append(null, log, "text", keys, keys.stream().map(_ -> new byte[1]).toList())));
@@ -123,6 +126,8 @@ final class FeedStatementPlanTest {
         hot.put("number events", new Hot(3_000, _ -> assertThat(store.events(log, ALL, Long.MAX_VALUE, PAGE, false, PAGE).rows()).hasSize(PAGE)));
         hot.put("find a time", new Hot(120, _ -> assertThat(store.positionAt(log, Instant.now().minusSeconds(50_000))).isPositive()));
         hot.put("delete old events", new Hot(15_000, _ -> assertThat(store.trimEvents(log, Duration.ofSeconds(90_000))).isPositive()));
+        hot.put("wake a feed", new Hot(300, _ -> store.wake(List.of(FEED), null)));
+        hot.put("give a partition back", new Hot(20, _ -> store.end(row, claimed.lease(), new TurnEnd.Release(Duration.ofSeconds(1), true))));
         return hot;
     }
 

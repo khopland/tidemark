@@ -11,20 +11,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopicHandler;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.feedmark.source.CursorCodec;
 import io.github.khopland.feedmark.source.CursorSource;
 import io.github.khopland.feedmark.source.FeedSource;
 import io.github.khopland.feedmark.source.Page;
 import io.github.khopland.feedmark.source.PartitionedSource;
-import io.github.khopland.varde.junit.VardeExtension;
+import io.github.khopland.feedmark.test.FeedTester;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -33,11 +25,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 final class DynamicAndFamilyFeedsTest {
-
-    private final List<String> typedPayloads = new CopyOnWriteArrayList<>();
-    private final List<String> keyIds = new CopyOnWriteArrayList<>();
-    private final List<String> delayedIds = new CopyOnWriteArrayList<>();
-    private final InMemorySource dispatchSource = new InMemorySource();
 
     private final List<String> reconcileProcessed = new CopyOnWriteArrayList<>();
     private final List<String> resetEvents = new CopyOnWriteArrayList<>();
@@ -55,98 +42,32 @@ final class DynamicAndFamilyFeedsTest {
         k -> supplierSources.computeIfAbsent(k, _k -> new InMemorySource())
     );
 
-    private final VardeFeeds feeds = VardeFeeds.of(
-        new DispatchFeed(dispatchSource),
-        new ReconcileFeed(reconcilePartitioned, partition -> {
-            resetEvents.add(partition);
-            // Purge pending tasks on the target topic when the feed resets
-            varde().cancelPending(ReconcileTargetHandler.class, partition + ":id-1");
-            varde().cancelPending(ReconcileTargetHandler.class, partition + ":id-2");
-        }),
-        new SupplierFeed(supplierPartitioned)
-    );
-
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create()
-        .manualProcessing()
-        .configure(b -> b
-            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-            .configure(feeds)
-            .handler(new DispTypedHandler(typedPayloads))
-            .handler(new DispKeysHandler(keyIds))
-            .handler(new DispDelayedHandler(delayedIds))
-            .handler(new ReconcileTargetHandler(reconcileProcessed))
-            .handler(new SupTargetHandler(supplierProcessed))
-        );
-
-    private Varde varde() {
-        return ext.varde();
-    }
+    final FeedTester tester = FeedTester.of(
+        new ReconcileFeed(reconcilePartitioned, resetEvents::add),
+        new SupplierFeed(supplierPartitioned));
 
     private void pollFeed(String feedName) {
-        try (var _ = ext.tester().claimOnly("feed." + feedName)) {
-            ext.tester().awaitIdle();
-        }
-    }
-
-    @Test
-    void feedContextDispatchSupportsFilterPushReplaceCoalesceAndDelay() {
-        dispatchSource.append(
-            "skip:ignored",
-            "replace:k1:v1",
-            "replace:k1:v2",
-            "coalesce:k2",
-            "coalesce:k2",
-            "delay:k3",
-            "push:k4"
-        );
-
-        FeedClient<String> client = feeds.of(DispatchFeed.class);
-        assertThat(client.name()).isEqualTo("dispatch-demo");
-        pollFeed(client.name());
-
-        // Drain typed & key topics: replace kept v2, coalesce collapsed duplicate k2, push kept k4
-        ext.tester().drainOnly(DispTypedHandler.class);
-        ext.tester().drainOnly(DispKeysHandler.class);
-        assertThat(typedPayloads).containsExactly("k1=v2", "push:k4=push:k4");
-        assertThat(keyIds).containsExactly("k2");
-
-        // Delayed task is scheduled (not ready) before the delay elapses
-        var delayedStats = ext.varde().admin().topic(DispDelayedHandler.class).stats();
-        assertThat(delayedStats.ready()).isZero();
-        assertThat(delayedStats.scheduled()).isEqualTo(1);
-        try (var _ = ext.tester().claimOnly(DispDelayedHandler.class)) {
-            ext.tester().awaitIdle();
-        }
-        assertThat(delayedIds).isEmpty();
-
-        // Advance clock past delay -> delayed task runs
-        ext.tester().advanceClock(Duration.ofMinutes(6));
-        ext.tester().drainOnly(DispDelayedHandler.class);
-        assertThat(delayedIds).containsExactly("k3");
+        tester.read(feedName);
     }
 
     @Test
     void resetRunsOnResetAndReadsAgain() {
         reconcileSource.append("id-1", "id-2");
 
-        FeedClient<String> client = feeds.of(ReconcileFeed.class);
+        FeedClient<String> client = tester.feeds().of(ReconcileFeed.class);
         pollFeed(client.name());
         assertThat(client.status().partitions()).hasSize(1);
         assertThat(client.status().partitions().getFirst().cursor()).isEqualTo("2");
 
-        // Tasks are queued (not yet drained); reset cancels them via onReset,
-        // resets the cursor to 0, and restarts polling
         client.reset();
 
         assertThat(resetEvents).containsExactly("2026");
         assertThat(client.status().partitions().getFirst().cursor()).isEqualTo("0");
 
         pollFeed(client.name());
-        ext.tester().drainOnly(ReconcileTargetHandler.class);
 
-        // Only the post-reset re-ingested tasks ran (the pre-reset ones were cancelled by onReset)
-        assertThat(reconcileProcessed).containsExactly("2026:id-1", "2026:id-2");
+        assertThat(reconcileProcessed).containsExactly("2026:id-1", "2026:id-2", "2026:id-1", "2026:id-2");
         assertThat(client.status().partitions().getFirst().cursor()).isEqualTo("2");
     }
 
@@ -158,9 +79,8 @@ final class DynamicAndFamilyFeedsTest {
         assertThat(supplierSources.get("alpha").openCount.get()).isEqualTo(1);
         assertThat(supplierSources.get("beta").openCount.get()).isZero();
 
-        FeedClient<String> client = feeds.of(SupplierFeed.class);
+        FeedClient<String> client = tester.feeds().of(SupplierFeed.class);
         pollFeed(client.name());
-        ext.tester().drainOnly(SupTargetHandler.class);
         assertThat(supplierProcessed).containsExactly("alpha:a1");
 
         // Add beta, remove alpha
@@ -173,7 +93,6 @@ final class DynamicAndFamilyFeedsTest {
         assertThat(supplierPartitioned.isActive("beta")).isTrue();
 
         pollFeed(client.name());
-        ext.tester().drainOnly(SupTargetHandler.class);
         assertThat(supplierProcessed).containsExactly("alpha:a1", "beta:b1");
 
         // FeedClient pause/resume controls
@@ -182,37 +101,23 @@ final class DynamicAndFamilyFeedsTest {
         assertThat(client.status().pausedReason()).isEqualTo("maintenance");
         client.resume();
         assertThat(client.status().paused()).isFalse();
-
-        // The polls that this ran and cancelled are the feed's own business
-        client.complete();
-        assertThat(ext.varde().admin().history().latest(null, 10)).isEmpty();
     }
 
     @Test
     void preStartRegisterAndOverrideFeedOptionsWorkAndFailFast() {
-        // Already-started VardeFeeds rejects late registration
-        assertThatThrownBy(() -> feeds.register(new ExtraFeed(new InMemorySource())))
+        // Already-started Feeds rejects late registration
+        assertThatThrownBy(() -> tester.feeds().register(new ExtraFeed(new InMemorySource())))
             .isInstanceOf(IllegalStateException.class)
-            .hasMessageContaining("after Varde.start()");
+            .hasMessageContaining("after start()");
 
         // Pre-start register() succeeds and overrideFeedOptions() wins over configure()
         InMemorySource src = new InMemorySource();
         src.append("m1", "m2", "m3", "m4");
-        List<String> out = new CopyOnWriteArrayList<>();
 
-        VardeFeeds localFeeds = VardeFeeds.builder()
+        try (Feeds localFeeds = Feeds.builder(tester.dataSource()).readInBackground(false)
             .defaultFeedOptions(o -> o.concurrency(2))
             .overrideFeedOptions(ConfigurableFeed.class, o -> o.pageSize(3).pollInterval(Duration.ofSeconds(7)))
-            .build();
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-            .schema("feed_reg_it")
-            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-            .configure(localFeeds)
-            .handler(new ConfigurableOutHandler(out))
-            .build()) {
-
-            // Register before varde.start()
+                .build()) {
             localFeeds.register(new ConfigurableFeed(src));
             assertThat(localFeeds.isRegistered("configurable")).isTrue();
             Feed<?> compiled = localFeeds.feeds().getFirst();
@@ -221,165 +126,28 @@ final class DynamicAndFamilyFeedsTest {
             assertThat(compiled.options().pageSize()).isEqualTo(3);
             assertThat(compiled.options().pollInterval()).isEqualTo(Duration.ofSeconds(7));
 
-            varde.start();
-
-            // Registering after varde.start() fails fast
+            localFeeds.start();
             assertThatThrownBy(() -> localFeeds.register(new ExtraFeed(new InMemorySource())))
                 .isInstanceOf(IllegalStateException.class);
         }
 
-        // Unknown feed name in overrideFeedOptions fails fast on varde.start()
-        VardeFeeds unknownOverrideFeeds = VardeFeeds.builder()
-            .handler(new ConfigurableFeed(new InMemorySource()))
-            .overrideFeedOptions("nonexistent-feed", o -> o.pageSize(5))
-            .build();
-
-        try (Varde varde = Varde.builder(ext.dataSource())
-            .schema("feed_unknown_override_it")
-            .configure(unknownOverrideFeeds)
-            .build()) {
-            assertThatThrownBy(varde::start)
+        // Unknown feed name in overrideFeedOptions fails fast
+        try (Feeds unknownOverride = Feeds.builder(tester.dataSource())
+                .handler(new ConfigurableFeed(new InMemorySource()))
+                .overrideFeedOptions("nonexistent-feed", o -> o.pageSize(5))
+                .build()) {
+            assertThatThrownBy(unknownOverride::start)
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("nonexistent-feed");
         }
     }
 
     // -------------------------------------------------------------------------
-    // Topic & Feed handlers
+    // Feed handlers
     // -------------------------------------------------------------------------
 
-    @VardeName("disp-typed")
-    private static final class DispTypedHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        DispTypedHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public void configure(TopicOptions.Builder options) {
-            options.replaceable(true);
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.identifier() + "=" + task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("disp-keys")
-    private static final class DispKeysHandler implements KeyTopicHandler {
-        private final List<String> seen;
-
-        DispKeysHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(String identifier) {
-            seen.add(identifier);
-            return Decision.success();
-        }
-    }
-
-    @VardeName("disp-delayed")
-    private static final class DispDelayedHandler implements KeyTopicHandler {
-        private final List<String> seen;
-
-        DispDelayedHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(String identifier) {
-            seen.add(identifier);
-            return Decision.success();
-        }
-    }
-
-    @VardeName("reconcile-target")
-    private static final class ReconcileTargetHandler implements KeyTopicHandler {
-        private final List<String> seen;
-
-        ReconcileTargetHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(String identifier) {
-            seen.add(identifier);
-            return Decision.success();
-        }
-    }
-
-    @VardeName("sup-target")
-    private static final class SupTargetHandler implements KeyTopicHandler {
-        private final List<String> seen;
-
-        SupTargetHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(String identifier) {
-            seen.add(identifier);
-            return Decision.success();
-        }
-    }
-
-    @VardeName("configurable-out")
-    private static final class ConfigurableOutHandler implements TopicHandler<String> {
-        private final List<String> seen;
-
-        ConfigurableOutHandler(List<String> seen) {
-            this.seen = seen;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    @VardeName("dispatch-demo")
-    private static final class DispatchFeed implements FeedHandler<String> {
-        private final InMemorySource source;
-
-        DispatchFeed(InMemorySource source) {
-            this.source = source;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(10).pollInterval(Duration.ofSeconds(5));
-        }
-
-        @Override
-        public boolean accept(String entry) {
-            return !entry.startsWith("skip:");
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            String[] parts = entry.split(":");
-            switch (parts[0]) {
-                case "replace" -> ctx.replace(DispTypedHandler.class, parts[1], parts[2]);
-                case "coalesce" -> ctx.coalesce(DispKeysHandler.class, parts[1]);
-                case "delay" -> ctx.add(TaskDraft.builder(DispDelayedHandler.class, parts[1]).delay(Duration.ofMinutes(5)).build());
-                default -> ctx.push(DispTypedHandler.class, entry, entry);
-            }
-        }
-    }
-
-    @VardeName("reconcile-feed")
-    private static final class ReconcileFeed implements FeedHandler<String> {
+    @FeedName("reconcile-feed")
+    private final class ReconcileFeed implements FeedHandler<String> {
         private final PartitionedSource<String, Long> source;
         private final Consumer<String> onReset;
 
@@ -400,7 +168,7 @@ final class DynamicAndFamilyFeedsTest {
 
         @Override
         public void onEntry(String id, FeedContext ctx) {
-            ctx.push(ReconcileTargetHandler.class, ctx.partition() + ":" + id);
+            ctx.afterCommit(() -> reconcileProcessed.add(ctx.partition() + ":" + id));
         }
 
         @Override
@@ -409,8 +177,8 @@ final class DynamicAndFamilyFeedsTest {
         }
     }
 
-    @VardeName("supplier-feed")
-    private static final class SupplierFeed implements FeedHandler<String> {
+    @FeedName("supplier-feed")
+    private final class SupplierFeed implements FeedHandler<String> {
         private final PartitionedSource<String, Long> source;
 
         SupplierFeed(PartitionedSource<String, Long> source) {
@@ -429,11 +197,11 @@ final class DynamicAndFamilyFeedsTest {
 
         @Override
         public void onEntry(String entry, FeedContext ctx) {
-            ctx.push(SupTargetHandler.class, ctx.partition() + ":" + entry);
+            ctx.afterCommit(() -> supplierProcessed.add(ctx.partition() + ":" + entry));
         }
     }
 
-    private static final class ConfigurableFeed implements FeedHandler<String> {
+    private final class ConfigurableFeed implements FeedHandler<String> {
         private final InMemorySource source;
 
         ConfigurableFeed(InMemorySource source) {
@@ -451,12 +219,10 @@ final class DynamicAndFamilyFeedsTest {
         }
 
         @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.push(ConfigurableOutHandler.class, entry, entry);
-        }
+        public void onEntry(String entry, FeedContext ctx) {}
     }
 
-    private static final class ExtraFeed implements FeedHandler<String> {
+    private final class ExtraFeed implements FeedHandler<String> {
         private final InMemorySource source;
 
         ExtraFeed(InMemorySource source) {
@@ -469,12 +235,10 @@ final class DynamicAndFamilyFeedsTest {
         }
 
         @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.push(ConfigurableOutHandler.class, entry, entry);
-        }
+        public void onEntry(String entry, FeedContext ctx) {}
     }
 
-    /** Minimal single-partition in-memory CursorSource for self-contained varde-feed tests. */
+    /** Minimal single-partition in-memory CursorSource for self-contained tests. */
     private static final class InMemorySource implements CursorSource<String, Long> {
         private final List<String> items = new ArrayList<>();
         final AtomicInteger openCount = new AtomicInteger();

@@ -4,7 +4,7 @@ import java.util.List;
 
 
 /**
- * Common base for every feed source read by {@code varde-feed}: {@link CursorSource},
+ * What a feed is read from: {@link CursorSource},
  * {@link AckSource}, and {@link LiveSource}.
  */
 public interface FeedSource extends AutoCloseable {
@@ -20,10 +20,10 @@ public interface FeedSource extends AutoCloseable {
         return List.of(SINGLE);
     }
 
-    /** Called when a Varde feed runner starts using this source. */
+    /** Called when a node starts using this source. */
     default void open() throws Exception {}
 
-    /** Called when a Varde feed runner stops using this source. */
+    /** Called when a node stops using this source. */
     @Override
     default void close() throws Exception {}
 

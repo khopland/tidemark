@@ -5,14 +5,14 @@ import java.time.Instant;
 import java.util.List;
 
 
-/** Operates the feeds of an application by name, for dashboards and the like. Get it from {@link VardeFeeds#admin()}. */
+/** Operates the feeds of an application by name, for dashboards and the like. Get it from {@link Feeds#admin()}. */
 public final class FeedAdmin {
 
-    private final VardeFeeds feeds;
-    private final VardeFeeds.Running running;
+    private final Feeds feeds;
+    private final Feeds.Running running;
     private final FeedStore store;
 
-    FeedAdmin(VardeFeeds feeds, VardeFeeds.Running running, FeedStore store) {
+    FeedAdmin(Feeds feeds, Feeds.Running running, FeedStore store) {
         this.feeds = feeds;
         this.running = running;
         this.store = store;
@@ -41,7 +41,7 @@ public final class FeedAdmin {
     }
 
     /**
-     * The database's clock, moved by the engine's simulated offset like the rest of Varde's time. The one to measure the
+     * The database's clock, moved by {@link Feeds.Builder#clockOffset} in a test. The one to measure the
      * age of timestamps such as {@link PartitionStatus#lastMovedAt()} against, since every node shares it.
      */
     public Instant databaseNow() {

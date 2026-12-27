@@ -3,8 +3,6 @@ package io.github.khopland.feedmark.source;
 import java.util.Objects;
 import java.util.function.Function;
 
-import io.github.khopland.varde.engine.EngineSupport;
-
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -56,8 +54,8 @@ public record Delivery<E, R>(@Nullable E value, R receipt, @Nullable Exception f
         }
         try {
             return of(mapper.apply(value), receipt);
-        } catch (Throwable t) {
-            return undecodable(receipt, EngineSupport.asException(t));
+        } catch (Exception | StackOverflowError e) {
+            return undecodable(receipt, e instanceof Exception exception ? exception : new IllegalStateException(e));
         }
     }
 }

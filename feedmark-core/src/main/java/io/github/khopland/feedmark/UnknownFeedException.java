@@ -2,8 +2,8 @@ package io.github.khopland.feedmark;
 
 
 /**
- * Thrown when an operation names a feed that this {@link VardeFeeds} does not run. It is an
- * {@link IllegalArgumentException}, so callers that catch that still do; the admin REST controller answers it with
+ * Thrown when an operation names a feed that this {@link Feeds} does not run. It is an
+ * {@link IllegalArgumentException}, so an endpoint can tell it from other mistakes and answer
  * {@code 404 Not Found}.
  */
 public final class UnknownFeedException extends IllegalArgumentException {

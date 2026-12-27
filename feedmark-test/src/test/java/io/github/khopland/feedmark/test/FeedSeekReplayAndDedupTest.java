@@ -11,19 +11,14 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.feedmark.FeedContext;
 import io.github.khopland.feedmark.FeedDirection;
 import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedName;
 import io.github.khopland.feedmark.FeedOptions;
 import io.github.khopland.feedmark.PartitionStatus;
 import io.github.khopland.feedmark.Position;
 import io.github.khopland.feedmark.ReplayStatus;
-import io.github.khopland.feedmark.VardeFeeds;
 import io.github.khopland.feedmark.source.Bounded;
 import io.github.khopland.feedmark.source.CursorCodec;
 import io.github.khopland.feedmark.source.FeedSource;
@@ -32,7 +27,6 @@ import io.github.khopland.feedmark.source.ReverseCursorSource;
 import io.github.khopland.feedmark.source.TimeSeekable;
 import io.github.khopland.feedmark.sql.JdbcFeedSource;
 import io.github.khopland.feedmark.sql.JdbcRow;
-import io.github.khopland.varde.junit.VardeExtension;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -51,34 +45,23 @@ final class FeedSeekReplayAndDedupTest {
     private final NumberedSource logSource = new NumberedSource();
     private final MemoryFeed<String> dedupSource = MemoryFeed.of();
 
-    private final VardeFeeds feeds = VardeFeeds.builder()
+    @RegisterExtension
+    final FeedTester tester = FeedTester.of(feeds -> feeds
         .keeperInterval(Duration.ofMillis(25))
         .handler(new BtfFeed(btfSource))
         .handler(new LogFeed(logSource))
-        .handler(new DedupFeed(dedupSource))
-        .build();
-
-    @RegisterExtension
-    final VardeExtension ext = VardeExtension.create()
-        .manualProcessing()
-        .configure(b -> b
-            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
-            .configure(feeds)
-            .handler(new OutHandler(out)));
+        .handler(new DedupFeed(dedupSource)));
 
     private void poll(String feed) {
-        feeds.feed(feed).pollNow();
+        tester.feed(feed).pollNow();
         pollDue(feed);
     }
 
     private void pollDue(String feed) {
-        try (var _ = ext.tester().claimOnly("feed." + feed)) {
-            ext.tester().awaitIdle();
-        }
+        tester.read(feed);
     }
 
     private List<String> received() {
-        ext.tester().drainOnly(OutHandler.class);
         List<String> received = List.copyOf(out);
         out.clear();
         return received;
@@ -87,16 +70,16 @@ final class FeedSeekReplayAndDedupTest {
     /** A feed of 1 to 6 that has scanned 6 and 5 backward. */
     private void startBackwardScan() {
         btfSource.add(6);
-        feeds.feed("btf").reset();
+        tester.feed("btf").reset();
         btfSource.failBackwardAfter = 1;
         poll("btf");
         btfSource.failBackwardAfter = Integer.MAX_VALUE;
         assertThat(received()).containsExactly("6", "5");
-        assertThat(feeds.feed("btf").status().partitions().getFirst().initialScanDone()).isFalse();
+        assertThat(tester.feed("btf").status().partitions().getFirst().initialScanDone()).isFalse();
     }
 
     private void retryLater(String feed) {
-        ext.tester().advanceClock(Duration.ofMinutes(10));
+        tester.advanceClock(Duration.ofMinutes(10));
         pollDue(feed);
     }
 
@@ -108,20 +91,20 @@ final class FeedSeekReplayAndDedupTest {
         logSource.add(last);
         poll("log");
         String end = Integer.toString(last);
-        for (int attempt = 0; attempt < 10 && !end.equals(feeds.feed("log").status().partitions().getFirst().cursor()); attempt++) {
+        for (int attempt = 0; attempt < 10 && !end.equals(tester.feed("log").status().partitions().getFirst().cursor()); attempt++) {
             retryLater("log");
         }
-        assertThat(feeds.feed("log").status().partitions().getFirst().cursor()).isEqualTo(end);
+        assertThat(tester.feed("log").status().partitions().getFirst().cursor()).isEqualTo(end);
         received();
     }
 
     @Test
     void aSeekDuringTheBackwardScanReadsForwardFromThere() {
         startBackwardScan();
-        feeds.feed("btf").partition(P).seek(Position.cursor("2"));
+        tester.feed("btf").partition(P).seek(Position.cursor("2"));
         retryLater("btf");
         assertThat(received()).containsExactly("3", "4", "5", "6");
-        PartitionStatus status = feeds.feed("btf").status().partitions().getFirst();
+        PartitionStatus status = tester.feed("btf").status().partitions().getFirst();
         assertThat(status.initialScanDone()).isTrue();
         assertThat(status.cursor()).isEqualTo("6");
 
@@ -134,20 +117,20 @@ final class FeedSeekReplayAndDedupTest {
     @Test
     void resetsAndTimeSeeksReadForwardToo() {
         startBackwardScan();
-        feeds.feed("btf").partition(P).seek(Position.BEGINNING);
+        tester.feed("btf").partition(P).seek(Position.BEGINNING);
         retryLater("btf");
         assertThat(received()).containsExactly("1", "2", "3", "4", "5", "6");
 
-        feeds.feed("btf").partition(P).seek(Position.at(NumberedSource.time(5)));
+        tester.feed("btf").partition(P).seek(Position.at(NumberedSource.time(5)));
         retryLater("btf");
         assertThat(received()).containsExactly("5", "6");
 
-        feeds.feed("btf").seek(Position.at(NumberedSource.time(6)));
+        tester.feed("btf").seek(Position.at(NumberedSource.time(6)));
         retryLater("btf");
         assertThat(received()).containsExactly("6");
 
-        feeds.feed("btf").partition(P).seek(Position.cursor("1"));
-        feeds.feed("btf").partition(P).seek(Position.LATEST);
+        tester.feed("btf").partition(P).seek(Position.cursor("1"));
+        tester.feed("btf").partition(P).seek(Position.LATEST);
         retryLater("btf");
         assertThat(received()).isEmpty();
         btfSource.add(7);
@@ -158,38 +141,38 @@ final class FeedSeekReplayAndDedupTest {
     @Test
     void aRestartAfterASeekScansBackwardAndThenForwardAgain() {
         startBackwardScan();
-        feeds.feed("btf").partition(P).seek(Position.cursor("2"));
-        feeds.feed("btf").partition(P).reset();
-        PartitionStatus restarted = feeds.feed("btf").status().partitions().getFirst();
+        tester.feed("btf").partition(P).seek(Position.cursor("2"));
+        tester.feed("btf").partition(P).reset();
+        PartitionStatus restarted = tester.feed("btf").status().partitions().getFirst();
         assertThat(restarted.initialScanDone()).isFalse();
         btfSource.add(7);
         retryLater("btf");
         assertThat(received()).containsExactly("6", "5", "4", "3", "2", "1", "7");
-        assertThat(feeds.feed("btf").status().partitions().getFirst().initialScanDone()).isTrue();
+        assertThat(tester.feed("btf").status().partitions().getFirst().initialScanDone()).isTrue();
     }
 
     private ReplayStatus replay(String id) {
-        return feeds.feed("log").replays().stream().filter(r -> r.id().equals(id)).findFirst().orElseThrow();
+        return tester.feed("log").replays().stream().filter(r -> r.id().equals(id)).findFirst().orElseThrow();
     }
 
     @Test
     void aReplayWaitsWhileItsFeedOrPartitionIsPaused() {
         readLogTo(5);
 
-        feeds.feed("log").pause();
-        String id = feeds.feed("log").partition(P).replay(Position.cursor("0"), Position.cursor("3"));
+        tester.feed("log").pause();
+        String id = tester.feed("log").partition(P).replay(Position.cursor("0"), Position.cursor("3"));
         pollDue("log");
         retryLater("log");
         assertThat(received()).isEmpty();
         assertThat(replay(id).currentCursor()).isEqualTo("0");
 
-        feeds.feed("log").resume();
-        feeds.feed("log").partition(P).pause();
+        tester.feed("log").resume();
+        tester.feed("log").partition(P).pause();
         retryLater("log");
         assertThat(received()).isEmpty();
         assertThat(replay(id).state()).isEqualTo(ReplayStatus.State.RUNNING);
 
-        feeds.feed("log").partition(P).resume();
+        tester.feed("log").partition(P).resume();
         retryLater("log");
         assertThat(received()).containsExactly("1", "2", "3");
         assertThat(replay(id).state()).isEqualTo(ReplayStatus.State.COMPLETED);
@@ -198,59 +181,28 @@ final class FeedSeekReplayAndDedupTest {
     @Test
     void aPauseFencesAReplayPollAlreadyRunning() {
         readLogTo(3);
-        logSource.onRead = () -> feeds.feed("log").pause();
-        String id = feeds.feed("log").partition(P).replay(Position.cursor("0"), Position.cursor("3"));
+        logSource.onRead = () -> tester.feed("log").pause();
+        String id = tester.feed("log").partition(P).replay(Position.cursor("0"), Position.cursor("3"));
         pollDue("log");
         assertThat(received()).isEmpty();
         assertThat(replay(id).itemsReplayed()).isZero();
 
         logSource.onRead = () -> { };
-        feeds.feed("log").resume();
+        tester.feed("log").resume();
         retryLater("log");
         assertThat(received()).containsExactly("1", "2", "3");
         assertThat(replay(id).itemsReplayed()).isEqualTo(3);
     }
 
-    @Test
-    void theKeeperRunsAReplayWhoseTaskIsGone() {
-        readLogTo(3);
-        String id = feeds.feed("log").partition(P).replay(Position.cursor("0"), Position.cursor("2"));
-        assertThat(ext.varde().cancelPending("feed.log", "~replay/" + id)).isEqualTo(1);
-
-        feeds.seedAllPartitions();
-        feeds.seedAllPartitions();
-        assertThat(ext.varde().admin().topic("feed.log").queuedTasks(null, 0, 100).stream()
-            .filter(task -> task.identifier().equals("~replay/" + id))).hasSize(1);
-        pollDue("log");
-        assertThat(received()).containsExactly("1", "2");
-        assertThat(replay(id).state()).isEqualTo(ReplayStatus.State.COMPLETED);
-    }
-
-    @Test
-    void aReplayWhosePollCannotBePushedIsNotRecorded() throws Exception {
-        logSource.add(3);
-        execute("ALTER TABLE " + ext.varde().schema() + ".run_queue ADD CONSTRAINT no_replays"
-            + " CHECK (identifier NOT LIKE '~replay/%')");
-        try {
-            assertThatThrownBy(() -> feeds.feed("log").partition(P).replay(Position.cursor("1"), Position.cursor("2"))).isInstanceOf(RuntimeException.class);
-        } finally {
-            execute("ALTER TABLE " + ext.varde().schema() + ".run_queue DROP CONSTRAINT no_replays");
-        }
-        assertThat(feeds.feed("log").replays()).isEmpty();
-        assertThat(feeds.feed("log").history(10)).extracting(h -> h.action()).doesNotContain("REPLAY_START");
-        List<VardeAdmin.QueuedTask> queued = ext.varde().admin().topic("feed.log").queuedTasks(null, 0, 100);
-        assertThat(queued).noneMatch(task -> task.identifier().startsWith("~replay/"));
-    }
-
     private void execute(String sql) throws SQLException {
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+        try (Connection conn = tester.dataSource().getConnection(); Statement st = conn.createStatement()) {
             st.execute(sql);
         }
     }
 
     private List<String> seenKeys() {
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT dedup_key FROM " + ext.varde().schema() + ".feed_seen_key WHERE scope > 0 ORDER BY dedup_key")) {
+        try (Connection conn = tester.dataSource().getConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT dedup_key FROM feedmark.feed_seen_key WHERE scope > 0 ORDER BY dedup_key")) {
             List<String> keys = new ArrayList<>();
             while (rs.next()) {
                 keys.add(rs.getString(1));
@@ -269,7 +221,7 @@ final class FeedSeekReplayAndDedupTest {
 
         // The source goes on giving one of them, which is a duplicate each time and keeps its key.
         for (int day = 2; day <= 12; day += 2) {
-            ext.tester().advanceClock(Duration.ofDays(2));
+            tester.advanceClock(Duration.ofDays(2));
             dedupSource.append("stays");
             poll("dedup");
         }
@@ -291,7 +243,7 @@ final class FeedSeekReplayAndDedupTest {
         }
         poll("dedup");
         assertThat(seenKeys()).hasSize(60);
-        ext.tester().advanceClock(Duration.ofDays(11));
+        tester.advanceClock(Duration.ofDays(11));
         awaitSeenKeys(0);
         assertThat(seenKeys()).isEmpty();
     }
@@ -306,7 +258,7 @@ final class FeedSeekReplayAndDedupTest {
     @Test
     void aTableIsReadByAQualifiedColumnFromItsLowestValue() throws Exception {
         execute("CREATE TABLE numbered (id bigint PRIMARY KEY, payload text NOT NULL)");
-        JdbcFeedSource<String> source = JdbcFeedSource.table(ext.dataSource(), "public.numbered AS e", "e.id", rs -> rs.getString(1))
+        JdbcFeedSource<String> source = JdbcFeedSource.table(tester.dataSource(), "public.numbered AS e", "e.id", rs -> rs.getString(1))
             .select("payload").where("e.payload <> 'skip'");
         assertThat(source.latest(P)).isEqualTo(source.beginning(P));
 
@@ -321,18 +273,18 @@ final class FeedSeekReplayAndDedupTest {
         assertThat(source.behind(P, -1L)).isEqualTo(2);
         assertThat(source.latest(P)).isEqualTo(2);
 
-        JdbcFeedSource<Long> all = JdbcFeedSource.table(ext.dataSource(), "numbered", "numbered.id", rs -> rs.getLong("id"));
+        JdbcFeedSource<Long> all = JdbcFeedSource.table(tester.dataSource(), "numbered", "numbered.id", rs -> rs.getLong("id"));
         assertThat(all.read(P, 0L, 1).entries()).extracting(JdbcRow::value).containsExactly(1L);
     }
 
     @Test
     void countingTheLagIsCutShort() {
-        JdbcFeedSource<String> slow = JdbcFeedSource.table(ext.dataSource(), "pg_class", "relpages", rs -> rs.getString(1))
+        JdbcFeedSource<String> slow = JdbcFeedSource.table(tester.dataSource(), "pg_class", "relpages", rs -> rs.getString(1))
             .where("pg_sleep(30) IS NOT NULL").lagTimeout(Duration.ofMillis(100));
         assertThatThrownBy(() -> slow.behind(P, -1L)).isInstanceOfSatisfying(SQLException.class,
             e -> assertThat(e.getSQLState()).isEqualTo("57014"));
         for (String bad : List.of("a; DROP TABLE b", "a b c", "a,b", "a.b.c")) {
-            assertThatThrownBy(() -> JdbcFeedSource.table(ext.dataSource(), bad, "id", rs -> rs.getString(1)))
+            assertThatThrownBy(() -> JdbcFeedSource.table(tester.dataSource(), bad, "id", rs -> rs.getString(1)))
                 .isInstanceOf(IllegalArgumentException.class);
         }
     }
@@ -406,22 +358,7 @@ final class FeedSeekReplayAndDedupTest {
         }
     }
 
-    @VardeName("seek-out")
-    private static final class OutHandler implements TopicHandler<String> {
-        private final List<String> out;
-
-        OutHandler(List<String> out) {
-            this.out = out;
-        }
-
-        @Override
-        public Decision handle(Task<String> task) {
-            out.add(task.payload());
-            return Decision.success();
-        }
-    }
-
-    private abstract static class ToOut implements FeedHandler<String> {
+    private abstract class ToOut implements FeedHandler<String> {
         private final FeedSource source;
 
         ToOut(FeedSource source) {
@@ -440,12 +377,12 @@ final class FeedSeekReplayAndDedupTest {
 
         @Override
         public void onEntry(String entry, FeedContext ctx) {
-            ctx.push(OutHandler.class, "one", entry);
+            ctx.afterCommit(() -> out.add(entry));
         }
     }
 
-    @VardeName("btf")
-    private static final class BtfFeed extends ToOut {
+    @FeedName("btf")
+    private final class BtfFeed extends ToOut {
         BtfFeed(FeedSource source) {
             super(source);
         }
@@ -456,15 +393,15 @@ final class FeedSeekReplayAndDedupTest {
         }
     }
 
-    @VardeName("log")
-    private static final class LogFeed extends ToOut {
+    @FeedName("log")
+    private final class LogFeed extends ToOut {
         LogFeed(FeedSource source) {
             super(source);
         }
     }
 
-    @VardeName("dedup")
-    private static final class DedupFeed extends ToOut {
+    @FeedName("dedup")
+    private final class DedupFeed extends ToOut {
         DedupFeed(FeedSource source) {
             super(source);
         }
