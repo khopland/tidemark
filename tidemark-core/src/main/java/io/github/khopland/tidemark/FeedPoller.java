@@ -1,0 +1,450 @@
+package io.github.khopland.tidemark;
+
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import javax.sql.DataSource;
+
+import io.github.khopland.tidemark.FeedObserver.PollOutcome;
+import io.github.khopland.tidemark.source.AckSource;
+import io.github.khopland.tidemark.source.Delivery;
+
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+
+/** Reads partitions and replays, a page at a time. */
+final class FeedPoller {
+
+    /** Who paused a partition that {@link FeedHandler#stopOnError} or {@link FeedOptions#maxConsecutiveFailures} stopped. */
+    static final String AUTO_STOP = "auto-stop";
+    private static final int MAX_ERROR_LENGTH = 2_000;
+    private static final Logger log = LoggerFactory.getLogger(FeedPoller.class);
+
+    private final BooleanSupplier running;
+    private final DataSource dataSource;
+    private final FeedStore store;
+    private final FeedObserver observer;
+    private final Map<Class<?>, Function<FeedContext, ?>> contexts;
+
+    FeedPoller(
+        BooleanSupplier running, DataSource dataSource, FeedStore store, FeedObserver observer,
+        Map<Class<?>, Function<FeedContext, ?>> contexts
+    ) {
+        this.running = running;
+        this.dataSource = dataSource;
+        this.store = store;
+        this.observer = observer;
+        this.contexts = contexts;
+    }
+
+    /** How a turn ended, and the row as it was then. */
+    record Turn(FeedRow row, TurnEnd end) {}
+
+    /** Reads a partition or replay until nothing is left, or for as long as a turn may take. */
+    <E> Turn read(Feed<E> feed, Lease lease, Duration limit) {
+        long start = System.nanoTime();
+        FeedRow row = lease.row();
+        try (var _ = MDC.putCloseable("feed", feed.name());
+             var _ = MDC.putCloseable("feed.partition", row.reads());
+             var _ = row.isReplay() ? MDC.putCloseable("feed.replay", row.replayId()) : null) {
+            while (true) {
+                Page<E, ?> page = new Page<>(feed, row, lease);
+                TurnEnd end = page.run();
+                row = page.row;
+                if (end != null) {
+                    return new Turn(row, end);
+                }
+                if (!page.more) {
+                    return new Turn(row, new TurnEnd.Release(feed.options().pollInterval(), true));
+                }
+                if (!running.getAsBoolean() || !lease.valid() || System.nanoTime() - start >= limit.toNanos()) {
+                    return new Turn(row, new TurnEnd.Release(Duration.ZERO, true));
+                }
+            }
+        }
+    }
+
+    private void observe(FeedRow row, PollOutcome outcome, int raw, int accepted, int ingested, int rejected, long start) {
+        observer.onPollCompleted(new FeedObserver.Poll(row.feed(), row.reads(), row.isReplay(), outcome, raw, accepted,
+            ingested, rejected, System.nanoTime() - start));
+    }
+
+    /** Runs entries that no source gave through the feed, without moving it. */
+    <E> int inject(Feed<E> feed, String partition, List<E> entries) throws Exception {
+        FeedRow row = feed.has(partition) ? store.row(feed.name(), partition) : null;
+        if (row == null) {
+            throw new IllegalStateException("Partition '" + partition + "' is not active");
+        }
+        Page<E, ?> page = new Page<>(feed, row, null);
+        try (FeedTx tx = new FeedTx(dataSource, true);
+             var _ = MDC.putCloseable("feed", feed.name());
+             var _ = MDC.putCloseable("feed.partition", partition)) {
+            page.handle(tx, entries, feed.options().dedupScope() == DedupScope.PERSISTENT);
+            if (page.ingested > 0) {
+                store.injected(tx.connection(), row, page.ingested);
+                tx.commit();
+                page.committed = tx;
+            }
+        }
+        page.afterCommit();
+        return page.ingested;
+    }
+
+    /** One page of a partition or replay. */
+    private final class Page<E, R> {
+
+        private final Feed<E> feed;
+        private final @Nullable Lease lease;
+        private FeedRow row;
+        private @Nullable FeedTx committed;
+        private boolean more;
+        private int raw;
+        private int accepted;
+        private int ingested;
+        private boolean filtered;
+        /** What a queue delivered, and what became of it. */
+        private List<Delivery<E, R>> deliveries = List.of();
+        private final List<R> done = new ArrayList<>();
+        private final List<R> rejected = new ArrayList<>();
+        /** The failures of entries that were rejected because an operator allowed it. */
+        private final List<String> skipped = new ArrayList<>();
+        private @Nullable E last;
+        private @Nullable Exception halt;
+        private @Nullable String detail;
+
+        /** @param lease null for entries that don't move the feed */
+        Page(Feed<E> feed, FeedRow row, @Nullable Lease lease) {
+            this.feed = feed;
+            this.row = row;
+            this.lease = lease;
+        }
+
+        /** Returns how the turn ends, or null if this page is no reason for that. */
+        @Nullable TurnEnd run() {
+            long start = System.nanoTime();
+            FeedRow before = row;
+            try (FeedObserver.Scope scope = observer.openPollScope(feed.name(), row.reads(), row.isReplay())) {
+                try {
+                    if (!row.isReplay() && !feed.has(row.partition()) && !feed.partitions().contains(row.partition())) {
+                        return new TurnEnd.Park();
+                    }
+                    if (!row.isReplay() && row.cursor() == null && !feed.acknowledged()) {
+                        store.create(List.of(feed.start(row.partition())));
+                        row = Objects.requireNonNull(store.row(feed.name(), row.partition()));
+                    }
+                    PollOutcome outcome = feed.acknowledged() ? receive() : read();
+                    observe(before, outcome, raw, accepted, ingested, rejected.size(), start);
+                    return null;
+                } catch (FeedChangedException e) {
+                    log.debug("{}; reading it again", e.getMessage());
+                    return TurnEnd.AGAIN;
+                } catch (Throwable t) {
+                    Exception e = Failures.asException(t);
+                    scope.onError(t);
+                    if (interrupted()) {
+                        log.debug("Interrupted while reading {}", name(), e);
+                        return TurnEnd.AGAIN;
+                    }
+                    boolean kept = committed != null;
+                    boolean stopped = stopped(e);
+                    observe(before, stopped ? PollOutcome.STOPPED : PollOutcome.FAILED, raw, accepted, kept ? ingested : 0,
+                        kept ? rejected.size() : 0, start);
+                    return new TurnEnd.Fail(error(e), feed.options().backoff(row.failures() + 1));
+                }
+            }
+        }
+
+        private String name() {
+            return feed.name() + "/" + row.partition();
+        }
+
+        private boolean interrupted() {
+            return lease != null && lease.interrupted();
+        }
+
+        private String error(Exception e) {
+            return truncate(detail != null ? detail : e.toString());
+        }
+
+        /** Pauses the partition if this failure is one too many or too bad, and returns whether it did. */
+        private boolean stopped(Exception e) {
+            int failures = row.failures() + 1;
+            String error = error(e);
+            try {
+                if (!row.isReplay() && feed.shouldStopOnError(e, failures)) {
+                    store.pause(feed.name(), row.partition(), true, truncate("Stopped on error: " + error), AUTO_STOP);
+                    log.error("Feed {} stopped automatically after error: {}", name(), error, e);
+                    return true;
+                }
+            } catch (RuntimeException f) {
+                log.warn("Failed to stop feed {}", name(), f);
+            }
+            if (failures == 1) {
+                log.warn("Failed to read feed {}; it is retried with backoff", name(), e);
+            } else {
+                log.warn("Failed to read feed {}, {} times in a row: {}", name(), failures, error);
+            }
+            return false;
+        }
+
+        private PollOutcome read() throws Exception {
+            FeedStep<E> step = FeedStep.read(feed, row);
+            raw = step.entries().size();
+            if (step.idle()) {
+                return idle();
+            }
+            process(step);
+            afterCommit();
+            more = step.more();
+            if (halt != null) {
+                throw halt;
+            }
+            return raw == 0 ? PollOutcome.EMPTY : PollOutcome.PROCESSED;
+        }
+
+        private PollOutcome receive() throws Exception {
+            AckSource<E, R> source = feed.source(AckSource.class);
+            String lane = row.partition();
+            deliveries = source.receive(lane, feed.options().pageSize());
+            raw = deliveries.size();
+            if (raw == 0) {
+                return idle();
+            }
+            more = raw >= feed.options().pageSize();
+            try {
+                process(FeedStep.delivered(deliveries.stream().filter(Delivery::decoded).map(Delivery::entry).toList(), more));
+            } catch (Throwable t) {
+                try {
+                    source.nack(lane, deliveries.stream().map(Delivery::receipt).toList());
+                } catch (Throwable suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+                throw t;
+            }
+            settle("release", deliveries.subList(done.size() + rejected.size(), raw).stream().map(Delivery::receipt).toList(), source::nack);
+            settle("reject", rejected, source::reject);
+            settle("ack", done, source::ack);
+            afterCommit();
+            if (halt != null) {
+                throw halt;
+            }
+            return PollOutcome.PROCESSED;
+        }
+
+        private void settle(String how, List<R> receipts, Settle<R> call) {
+            try {
+                if (!receipts.isEmpty()) {
+                    call.accept(row.partition(), receipts);
+                }
+            } catch (Throwable t) {
+                Failures.rethrowFatal(t);
+                log.warn("Failed to {} {} deliveries on feed {}/{}; the broker may redeliver them", how, receipts.size(),
+                    feed.name(), row.partition(), t);
+            }
+        }
+
+        private PollOutcome idle() {
+            if (feed.deduplicates() && feed.dedupRefresh() == null) {
+                store.endRun(row, leased().id()); // nothing left to read ends a run
+            }
+            return PollOutcome.EMPTY;
+        }
+
+        /** Handles the page and moves on. Entries that fail are rejected, if that is allowed, or {@link #halt} it. */
+        private void process(FeedStep<E> step) throws Exception {
+            boolean isolates = !feed.isRelay()
+                && (feed.acknowledged() || feed.options().poisonPolicy() == PoisonPolicy.DEAD_LETTER || row.skips() > 0);
+            if (step.entries().size() == raw) {
+                try (FeedTx tx = new FeedTx(dataSource, feed.acknowledged())) {
+                    handle(tx, step.entries(), step.keepsKeys());
+                    advance(tx, step, true);
+                    deliveries.forEach(d -> done.add(d.receipt()));
+                    return;
+                } catch (FeedChangedException e) {
+                    throw e;
+                } catch (Throwable t) {
+                    Failures.rethrowFatal(t);
+                    if (!isolates || interrupted()) {
+                        throw t;
+                    }
+                    // Perhaps the database failed, and not an entry: only one that fails by itself is to blame
+                }
+            }
+            List<Delivery<E, R>> parts = deliveries;
+            accepted = 0;
+            ingested = 0;
+            if (!feed.acknowledged()) { // the filter may need the whole page
+                parts = feed.filter(step.entries()).stream().map(Page::<E, R>delivery).toList();
+                accepted = parts.size();
+                filtered = true;
+            }
+            try (FeedTx tx = new FeedTx(dataSource, feed.acknowledged())) {
+                if (parts.size() > 1) {
+                    halves(tx, parts);
+                } else if (!parts.isEmpty()) {
+                    attempt(tx, parts);
+                }
+                if (halt == null) {
+                    advance(tx, step, true);
+                } else {
+                    FeedStep<E> before = done.isEmpty() && rejected.isEmpty() ? null
+                        : feed.acknowledged() ? step : step.until(feed, row, Objects.requireNonNull(last));
+                    if (before == null) {
+                        throw halt;
+                    }
+                    advance(tx, before, false);
+                }
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <E, R> Delivery<E, R> delivery(E entry) {
+            return Delivery.of(entry, (R) entry);
+        }
+
+        /** Handles entries, or their halves if that fails, until those that fail are alone. */
+        private void attempt(FeedTx tx, List<Delivery<E, R>> part) throws Exception {
+            Exception failure = null;
+            if (part.stream().allMatch(Delivery::decoded)) {
+                int before = accepted;
+                FeedTx.Mark mark = tx.mark();
+                try {
+                    handle(tx, part.stream().map(Delivery::entry).toList(), true);
+                    part.forEach(d -> done(d, done));
+                    return;
+                } catch (FeedChangedException e) {
+                    throw e;
+                } catch (Throwable t) {
+                    if (interrupted()) {
+                        throw t;
+                    }
+                    failure = Failures.asException(t);
+                    accepted = before;
+                    tx.undo(mark);
+                }
+            }
+            if (part.size() > 1) {
+                halves(tx, part);
+            } else {
+                giveUp(tx, part.getFirst(), failure);
+            }
+        }
+
+        private void halves(FeedTx tx, List<Delivery<E, R>> part) throws Exception {
+            attempt(tx, part.subList(0, part.size() / 2));
+            if (halt == null) {
+                attempt(tx, part.subList(part.size() / 2, part.size()));
+            }
+        }
+
+        /** Rejects an entry, if that is allowed, or halts on it. */
+        private void giveUp(FeedTx tx, Delivery<E, R> poison, @Nullable Exception failure) throws Exception {
+            Exception cause = failure != null ? failure : Objects.requireNonNull(poison.failure());
+            String error = truncate(!feed.acknowledged() ? cause.toString() : "delivery " + poison.receipt()
+                + (poison.decoded() ? " failed to filter or route: " : " can't be decoded: ") + cause);
+                        if (feed.options().poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
+                log.error("Feed {}: {}; rejecting it (DEAD_LETTER)", name(), error, cause);
+            } else if (skipped.size() < row.skips()) {
+                skipped.add(error);
+                log.warn("Feed {}: {}; rejecting it as allowed by skipFailing", name(), error, cause);
+            } else {
+                log.error("Feed {} halted: {}. It retries with backoff; deploy a fix, or call skipFailing() to reject it",
+                    name(), error, cause);
+                halt = cause;
+                detail = error;
+                return;
+            }
+            if (poison.decoded()) {
+                feed.deadLetter(poison.entry(), cause, new FeedContext(row, tx, contexts));
+                tx.flush();
+            }
+            done(poison, rejected);
+        }
+
+        private void done(Delivery<E, R> delivery, List<R> how) {
+            how.add(delivery.receipt());
+            last = delivery.decoded() ? delivery.entry() : null;
+        }
+
+        /** Runs entries through the feed. */
+        private void handle(FeedTx tx, List<E> entries, boolean keepKeys) throws Exception {
+            List<E> kept = filtered ? entries : feed.filter(entries);
+            accepted += filtered ? 0 : kept.size();
+            if (lease != null) {
+                lease.check();
+            }
+            feed.sendIfRelay(kept);
+            List<E> unseen = unseen(tx, kept, keepKeys);
+            if (!unseen.isEmpty()) {
+                feed.handle(unseen, new FeedContext(row, tx, contexts));
+                tx.flush();
+                ingested += unseen.size();
+            }
+        }
+
+        private List<E> unseen(FeedTx tx, List<E> entries, boolean keepKeys) throws SQLException {
+            if (!feed.deduplicates() || row.isReplay()) {
+                return entries;
+            }
+            List<@Nullable String> keys = new ArrayList<>(entries.size());
+            entries.forEach(e -> keys.add(feed.dedupKey(e)));
+            Set<String> unseen = new HashSet<>();
+            for (String key : keys) {
+                if (key != null) {
+                    unseen.add(key);
+                }
+            }
+            if (keepKeys && !unseen.isEmpty()) {
+                unseen = store.claimKeys(tx.connection(), row, unseen, feed.dedupRefresh());
+            }
+            List<E> out = new ArrayList<>(entries.size());
+            for (int i = 0; i < entries.size(); i++) {
+                String key = keys.get(i);
+                if (key == null || unseen.remove(key)) {
+                    out.add(entries.get(i));
+                }
+            }
+            return out;
+        }
+
+        private void advance(FeedTx tx, FeedStep<E> step, boolean healthy) throws SQLException {
+            boolean allowed = skipped.isEmpty() || store.takeSkips(tx.connection(), row, skipped);
+            FeedRow moved = allowed
+                ? store.advance(tx.opened(), row, leased().id(), step, ingested, rejected.size(), healthy, tx.durable()) : null;
+            if (moved == null) {
+                throw new FeedChangedException("Changed while it was read: " + name());
+            }
+            tx.commit();
+            row = moved;
+            committed = tx;
+        }
+
+        private Lease leased() {
+            return Objects.requireNonNull(lease, "lease");
+        }
+
+        private void afterCommit() {
+            if (committed != null) {
+                committed.committed();
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface Settle<R> {
+        void accept(String lane, List<R> receipts) throws Exception;
+    }
+
+    private static String truncate(String text) {
+        return text.length() <= MAX_ERROR_LENGTH ? text : text.substring(0, MAX_ERROR_LENGTH - 3) + "...";
+    }
+}

@@ -1,4 +1,4 @@
-# Feedmark
+# Tidemark
 
 Reads feeds on several nodes, with the position in Postgres. Java 25 and Maven. Start with [docs/design.md](docs/design.md).
 
@@ -6,12 +6,12 @@ Reads feeds on several nodes, with the position in Postgres. Java 25 and Maven. 
 
 ```bash
 mvn install -DskipTests                                              # build
-mvn -pl feedmark-test surefire:test -Dtest=FailoverTest              # one test, after the build
-mvn install -Dfeedmark.test.forks=3                                  # all tests
+mvn -pl tidemark-test surefire:test -Dtest=FailoverTest              # one test, after the build
+mvn install -Dtidemark.test.forks=3                                  # all tests
 mvn install -Dembedded-postgres-binaries.version=15.20.0             # on the oldest Postgres
 ```
 
-Tests that need a database are in `feedmark-test`, also those of the core.
+Tests that need a database are in `tidemark-test`, also those of the core.
 
 ## Rules
 

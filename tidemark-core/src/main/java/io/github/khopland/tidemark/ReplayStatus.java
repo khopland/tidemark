@@ -1,0 +1,28 @@
+package io.github.khopland.tidemark;
+
+import java.time.Instant;
+
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Current state of a bounded range replay.
+ */
+public record ReplayStatus(
+    String id,
+    String feed,
+    String partition,
+    String fromCursor,
+    String toCursor,
+    String currentCursor,
+    State state,
+    long itemsReplayed,
+    Instant createdAt,
+    @Nullable Instant finishedAt
+) {
+
+    public enum State {
+        RUNNING,
+        COMPLETED,
+        CANCELLED
+    }
+}

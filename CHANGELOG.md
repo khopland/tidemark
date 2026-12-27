@@ -12,5 +12,7 @@ The first version. It began as the feed modules of Varde, and differs from Varde
 - `TransactionBinding` says which transaction an append joins, and `in(binding)` replaces `from(task)`.
 - `FeedTester` runs feeds in a JUnit test.
 - The SLF4J MDC keys are `feed`, `feed.partition` and `feed.replay`.
+- The Kafka headers are `tidemark-event-id` and `tidemark-event-position` instead of `varde-event-id` and `varde-event-position`,
+  and a served Atom feed has another feed id. The ids of its entries stay.
 - The sources for RabbitMQ and SQS are left out.
 - The tables of Varde 0.3.0 are taken over with all that is in them; see [docs/feeds.md](docs/feeds.md#coming-from-varde).

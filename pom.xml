@@ -4,14 +4,14 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
 
-  <groupId>io.github.khopland.feedmark</groupId>
-  <artifactId>feedmark-parent</artifactId>
+  <groupId>io.github.khopland.tidemark</groupId>
+  <artifactId>tidemark-parent</artifactId>
   <version>0.1.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
-  <name>Feedmark</name>
+  <name>Tidemark</name>
   <description>Reads feeds on several nodes, with the position in Postgres.</description>
-  <url>https://github.com/khopland/feedmark</url>
+  <url>https://github.com/khopland/tidemark</url>
 
   <licenses>
     <license>
@@ -29,26 +29,26 @@
   </developers>
 
   <scm>
-    <connection>scm:git:https://github.com/khopland/feedmark.git</connection>
-    <developerConnection>scm:git:git@github.com:khopland/feedmark.git</developerConnection>
-    <url>https://github.com/khopland/feedmark</url>
+    <connection>scm:git:https://github.com/khopland/tidemark.git</connection>
+    <developerConnection>scm:git:git@github.com:khopland/tidemark.git</developerConnection>
+    <url>https://github.com/khopland/tidemark</url>
   </scm>
 
   <modules>
-    <module>feedmark-core</module>
-    <module>feedmark-web</module>
-    <module>feedmark-kafka</module>
-    <module>feedmark-test</module>
+    <module>tidemark-core</module>
+    <module>tidemark-web</module>
+    <module>tidemark-kafka</module>
+    <module>tidemark-test</module>
   </modules>
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>25</maven.compiler.release>
     <!-- Match GitHub Actions 2-vCPU runners locally by default. -->
-    <feedmark.test.cpus>2</feedmark.test.cpus>
-    <feedmark.test.forks>1</feedmark.test.forks>
+    <tidemark.test.cpus>2</tidemark.test.cpus>
+    <tidemark.test.forks>1</tidemark.test.forks>
     <!-- A test JVM lives for a minute, so the optimizing compiler costs more CPU than it saves. Empty for the JVM's defaults. -->
-    <feedmark.test.jvm>-XX:TieredStopAtLevel=1 -XX:+UseSerialGC</feedmark.test.jvm>
+    <tidemark.test.jvm>-XX:TieredStopAtLevel=1 -XX:+UseSerialGC</tidemark.test.jvm>
     <!-- Release profile: true makes `deploy` leave out Maven Central, and the SBOMs with it. `verify` is the better rehearsal. -->
     <central.skipPublishing>false</central.skipPublishing>
 
@@ -69,23 +69,23 @@
   <dependencyManagement>
     <dependencies>
       <dependency>
-        <groupId>io.github.khopland.feedmark</groupId>
-        <artifactId>feedmark-core</artifactId>
+        <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-core</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>io.github.khopland.feedmark</groupId>
-        <artifactId>feedmark-web</artifactId>
+        <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-web</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>io.github.khopland.feedmark</groupId>
-        <artifactId>feedmark-kafka</artifactId>
+        <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-kafka</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>io.github.khopland.feedmark</groupId>
-        <artifactId>feedmark-test</artifactId>
+        <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-test</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
@@ -172,7 +172,7 @@
           <configuration>
             <archive>
               <manifestEntries>
-                <Automatic-Module-Name>${feedmark.module.name}</Automatic-Module-Name>
+                <Automatic-Module-Name>${tidemark.module.name}</Automatic-Module-Name>
                 <Implementation-Version>${project.version}</Implementation-Version>
               </manifestEntries>
             </archive>
@@ -229,9 +229,9 @@
           <artifactId>maven-surefire-plugin</artifactId>
           <version>3.7.0</version>
           <configuration>
-            <forkCount>${feedmark.test.forks}</forkCount>
+            <forkCount>${tidemark.test.forks}</forkCount>
             <reuseForks>true</reuseForks>
-            <argLine>${feedmark.test.jvm} -XX:ActiveProcessorCount=${feedmark.test.cpus}</argLine>
+            <argLine>${tidemark.test.jvm} -XX:ActiveProcessorCount=${tidemark.test.cpus}</argLine>
             <trimStackTrace>false</trimStackTrace>
             <systemPropertyVariables>
               <org.slf4j.simpleLogger.defaultLogLevel>warn</org.slf4j.simpleLogger.defaultLogLevel>
@@ -346,7 +346,7 @@
               </execution>
             </executions>
           </plugin>
-          <!-- A list of each artifact's dependencies, next to it: feedmark-core-1.2.0-cyclonedx.json. -->
+          <!-- A list of each artifact's dependencies, next to it: tidemark-core-1.2.0-cyclonedx.json. -->
           <plugin>
             <groupId>org.cyclonedx</groupId>
             <artifactId>cyclonedx-maven-plugin</artifactId>

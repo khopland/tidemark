@@ -1,0 +1,6 @@
+{
+  "reflection": [
+    {"type": "io.github.khopland.tidemark.web.SequenceJsonFormat$Document", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
+    {"type": "io.github.khopland.tidemark.web.PublishedEntry", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true}
+  ]
+}

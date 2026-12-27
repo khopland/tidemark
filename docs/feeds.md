@@ -36,7 +36,7 @@ feeds.start();
 Run the same on every node, and `close()` the feeds when it stops. The name of the class, here `releases`, is the name of the
 feed, which its position is stored under. Give it another with `@FeedName`, for example before you rename the class.
 
-`start()` creates the tables, in the schema `feedmark` unless you set `schema(...)`. To do that with a tool of your own, set
+`start()` creates the tables, in the schema `tidemark` unless you set `schema(...)`. To do that with a tool of your own, set
 `migrateSchema(false)` and run what `FeedSchema.scripts(schema)` returns.
 
 ## The handler
@@ -76,10 +76,10 @@ id of the replay if it is one.
 
 | Module | Sources |
 |---|---|
-| `feedmark-core` | `JdbcFeedSource` (a database table), `PartitionedSource` (partitions that come and go, each with a source of its own) |
-| `feedmark-web` | `WebFeedSource` (Atom, RSS and JSON Feed), `AtomArchiveSource` (RFC 5005 archives), `PublishedFeedSource` (what another application publishes with this library), `LogSource` (NDJSON and JSON text sequences, in a file or over HTTP), `SseSource` (server-sent events) and `HttpApiSource` (any HTTP API) |
-| `feedmark-kafka` | `KafkaSource` |
-| `feedmark-test` | `MemoryFeed`, `MemoryQueue`, `MemoryPubSub` and test kits for your own sources |
+| `tidemark-core` | `JdbcFeedSource` (a database table), `PartitionedSource` (partitions that come and go, each with a source of its own) |
+| `tidemark-web` | `WebFeedSource` (Atom, RSS and JSON Feed), `AtomArchiveSource` (RFC 5005 archives), `PublishedFeedSource` (what another application publishes with this library), `LogSource` (NDJSON and JSON text sequences, in a file or over HTTP), `SseSource` (server-sent events) and `HttpApiSource` (any HTTP API) |
+| `tidemark-kafka` | `KafkaSource` |
+| `tidemark-test` | `MemoryFeed`, `MemoryQueue`, `MemoryPubSub` and test kits for your own sources |
 
 Write your own by implementing one of these:
 
@@ -223,8 +223,8 @@ public interface OrderEvents extends PublishedFeed<OrderEvent> {}
 Feeds feeds = Feeds.builder(dataSource)
     .codecs(new JacksonEventCodecs())                                       // events as JSON; needs Jackson 3
     .publish(FeedPublication.of(OrderEvents.class)
-        .to("kafka", KafkaSink.topic("orders", "kafka:9092"))               // feedmark-kafka
-        .serve("/feeds/orders.atom", AtomFormat.of("Orders", this::toItem)) // feedmark-web
+        .to("kafka", KafkaSink.topic("orders", "kafka:9092"))               // tidemark-kafka
+        .serve("/feeds/orders.atom", AtomFormat.of("Orders", this::toItem)) // tidemark-web
         .retention(Duration.ofDays(30)))                                    // default 7 days
     .build();
 OrderEvents orderEvents = feeds.publisher(OrderEvents.class);
@@ -278,7 +278,7 @@ A bare `append(...)` throws in a `FeedHandler`, where the event would be repeate
 
 ### Sinks
 
-`to(name, sink)` pushes every event to another system, in order and at least once. `FeedEvent.id()`, the `varde-event-id`
+`to(name, sink)` pushes every event to another system, in order and at least once. `FeedEvent.id()`, the `tidemark-event-id`
 header in Kafka, stays the same when an event is sent again.
 
 Each sink is a feed of its own named `<feed>-to-<name>`, such as `order-events-to-kafka`. It has its own position, retries
@@ -307,7 +307,7 @@ server.createContext("/feeds/", exchange -> {
 ```
 
 Links in the document are made from that address, so behind a proxy give the one the reader used. For another format,
-implement `FeedFormat`; `feedmark-web` has `AtomFormat`, `JsonFeedFormat`, and `SequenceJsonFormat`.
+implement `FeedFormat`; `tidemark-web` has `AtomFormat`, `JsonFeedFormat`, and `SequenceJsonFormat`.
 `SequenceJsonFormat` serves sequence-paged JSON (`?after=`, `?before=`, `?at=`, `?limit=0`) for consumers using
 `PublishedFeedSource`.
 
@@ -321,7 +321,7 @@ instead of skipping them; `seek(Position.BEGINNING)` lets it go on with the olde
 
 ## Testing
 
-`FeedTester` in `feedmark-test` runs feeds on an embedded Postgres, and reads them when the test says so:
+`FeedTester` in `tidemark-test` runs feeds on an embedded Postgres, and reads them when the test says so:
 
 ```java
 MemoryFeed<String> source = MemoryFeed.of();

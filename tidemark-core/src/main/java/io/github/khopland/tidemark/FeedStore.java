@@ -1,0 +1,445 @@
+package io.github.khopland.tidemark;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+import org.jspecify.annotations.Nullable;
+
+/** The feed tables. Methods that take a connection run in its transaction, the others in one of their own. */
+final class FeedStore {
+
+    /** How many events or keys one statement deletes or goes through. */
+    static final int BATCH = 5_000;
+    private static final int MIN_NUMBERED = 1_000;
+    /** Gives all events that have no position yet one. */
+    static final int NUMBER_ALL = Integer.MAX_VALUE;
+
+    private static final Sql ROWS = sql("rows", "which", "p.feed_name = ANY(:feeds::text[])");
+    private static final Sql ROW = sql("rows", "which",
+        "p.feed_name = :feed::text AND p.partition_name = :partition::text");
+    private static final String MOVE = """
+        UPDATE
+        SET cursor_value = EXCLUDED.cursor_value, lower_cursor = EXCLUDED.lower_cursor, upper_cursor = EXCLUDED.upper_cursor,
+            scanned = EXCLUDED.scanned, completed_at = NULL, version = p.version + 1""";
+    private static final Sql SEEK = sql("put", "conflict", MOVE);
+    private static final Sql CREATE = sql("put", "conflict",
+        MOVE + " WHERE p.cursor_value IS NULL AND EXCLUDED.cursor_value IS NOT NULL");
+    private static final Sql ADVANCE = sql("advance");
+    private static final Sql CLAIM = sql("claim");
+    private static final Sql NEXT = sql("next");
+    private static final Sql RENEW = sql("renew");
+    private static final Sql RELEASE = sql("release");
+    private static final Sql PARK = sql("park");
+    private static final Sql UNPARK = sql("unpark");
+    private static final Sql WAKE = sql("wake");
+    private static final Sql FAIL = sql("fail");
+    private static final Sql PAUSE = sql("pause");
+    private static final Sql COMPLETE = sql("complete");
+    private static final Sql SKIP = sql("skip");
+    private static final Sql INJECTED = sql("injected");
+    private static final Sql NOTE = sql("note");
+    private static final Sql HISTORY = sql("history");
+    private static final Sql PRUNE_REPLAYS = sql("prune_replays");
+    private static final Sql CLAIM_KEYS = sql("claim_keys");
+    private static final Sql CLEAR_KEYS = sql("clear_keys");
+    private static final Sql END_RUN = sql("end_run");
+    private static final Sql PRUNE_KEYS = sql("prune_keys");
+    private static final Sql RESET = sql("reset");
+    private static final Sql EVENT_APPEND = sql("event_append");
+    private static final Sql EVENT_APPEND_ALL = sql("event_append_all");
+    private static final Sql EVENT_LOCK = sql("event_lock");
+    private static final Sql EVENT_NUMBER = sql("event_number");
+    private static final Sql EVENTS_FORWARD = sql("events", "order", "ASC");
+    private static final Sql EVENTS_BACKWARD = sql("events", "order", "DESC");
+    private static final Sql EVENT_AT = sql("event_at");
+    private static final Sql EVENTS_BEHIND = sql("events_behind");
+    private static final Sql EVENT_TRIM = sql("event_trim");
+
+    private final Db db;
+
+    FeedStore(Db db) {
+        this.db = db;
+    }
+
+    private static Sql sql(String name, String... slots) {
+        return Sql.load(name, slots);
+    }
+
+    /** This store, whose statements fail once they have run for {@code timeout}, rounded up to seconds. */
+    FeedStore withQueryTimeout(Duration timeout) {
+        return new FeedStore(db.withQueryTimeout(timeout));
+    }
+
+    private int update(String failure, Db.Call... calls) {
+        return db.auto(failure, conn -> {
+            try (Db.Results results = db.run(conn, List.of(calls))) {
+                return results.count();
+            }
+        });
+    }
+
+    Instant now() {
+        return db.auto("read the database clock", db::now);
+    }
+
+    // -------------------------------------------------------------------------
+    // Feeds, partitions and replays
+    // -------------------------------------------------------------------------
+
+    /** A row to create or move; {@code pause} is why a new one starts paused. */
+    record Start(
+        String feed,
+        String partition,
+        @Nullable String cursor,
+        @Nullable String lower,
+        @Nullable String upper,
+        boolean scanned,
+        @Nullable String replayOf,
+        @Nullable String pause
+    ) {
+        static Start feed(String feed, boolean paused) {
+            return new Start(feed, "", null, null, null, false, null, paused ? "Started paused" : null);
+        }
+    }
+
+    private Db.Call put(Sql sql, List<Start> rows) {
+        return db.sql(sql).column("feeds", rows, Start::feed).column("partitions", rows, Start::partition)
+            .column("cursors", rows, Start::cursor).column("lowers", rows, Start::lower).column("uppers", rows, Start::upper)
+            .column("scanned", rows, Start::scanned).column("replays", rows, Start::replayOf)
+            .column("pauses", rows, Start::pause);
+    }
+
+    /** Creates the rows that are missing. */
+    void create(List<Start> rows) {
+        if (!rows.isEmpty()) {
+            update("register " + rows, put(CREATE, rows));
+        }
+    }
+
+    /** Creates a replay, which is due at once. */
+    void createReplay(Start replay) {
+        update("create a replay of " + replay.feed(), put(CREATE, List.of(replay)), note(replay.feed(), replay.replayOf(), "REPLAY_START",
+            replay.partition().substring(Feeds.REPLAY_LANE_PREFIX.length())
+                + " [" + replay.cursor() + " .. " + replay.upper() + "]"));
+    }
+
+    /** Of each feed its own row first, then its partitions and replays. */
+    List<FeedRow> rows(List<String> feeds) {
+        return db.auto("read feeds " + feeds, conn -> db.sql(ROWS).set("feeds", feeds).list(conn, FeedRow::of));
+    }
+
+    @Nullable FeedRow row(String feed, String partition) {
+        return db.<@Nullable FeedRow>auto("read " + feed + "/" + partition,
+            conn -> db.sql(ROW).set("feed", feed).set("partition", partition).one(conn, FeedRow::of));
+    }
+
+    /**
+     * Moves partitions, as {@code action} in the history of {@code partition}, or of the feed if null. That ends a run.
+     *
+     * @param forget the lasting deduplication keys too
+     */
+    void seek(String feed, @Nullable String partition, List<Start> to, boolean forget, String action, String detail) {
+        update("seek " + feed, put(SEEK, to), clear(feed, partition, forget), note(feed, partition, action, detail));
+    }
+
+    void pause(String feed, @Nullable String partition, boolean paused, @Nullable String reason, @Nullable String by) {
+        String detail = reason != null && by != null ? by + ": " + reason : reason != null ? reason : by;
+        update((paused ? "pause " : "resume ") + feed,
+            db.sql(PAUSE).set("feed", feed).set("partition", Objects.requireNonNullElse(partition, "")).set("paused", paused)
+                .set("reason", paused ? reason : null).set("by", paused ? by : null),
+            note(feed, partition, paused ? "PAUSE" : "RESUME", paused ? detail : null));
+    }
+
+    /** Ends a partition, a replay or, if null, all partitions of the feed. False if there was none to end. */
+    boolean complete(String feed, @Nullable String partition, String action, @Nullable String detail) {
+        boolean ended = update("complete " + feed,
+            db.sql(COMPLETE).set("feed", feed).set("partition", Objects.requireNonNullElse(partition, ""))) > 0;
+        if (ended) {
+            update("complete " + feed, note(feed,
+                partition != null && partition.startsWith(Feeds.REPLAY_LANE_PREFIX) ? null : partition, action, detail));
+        }
+        return ended;
+    }
+
+    private Db.Call note(String feed, @Nullable String partition, String action, @Nullable String detail) {
+        return db.sql(NOTE).set("feed", feed).set("partition", partition).set("action", action).set("detail", detail);
+    }
+
+    List<FeedHistoryEntry> history(String feed, int limit) {
+        return db.auto("read the history of " + feed, conn -> db.sql(HISTORY).set("feed", feed).set("limit", limit).list(conn,
+            rs -> new FeedHistoryEntry(rs.getLong("id"), feed, rs.getString("partition_name"), rs.getString("action"),
+                rs.getString("detail"), Db.time(rs, "occurred_at"))));
+    }
+
+    // -------------------------------------------------------------------------
+    // Polls
+    // -------------------------------------------------------------------------
+
+    /** A partition or replay that was taken, and the lease it has. */
+    record Claimed(UUID lease, FeedRow row) {}
+
+    /** What was taken, and in how many microseconds something of each feed is due next, if anything is. */
+    record Claims(List<Claimed> taken, Map<String, Long> next) {}
+
+    /** Takes what is due, of each feed up to as many as {@code rooms} says. */
+    Claims claim(Map<String, Integer> rooms, Duration lease) {
+        List<String> feeds = List.copyOf(rooms.keySet());
+        List<Db.Call> calls = List.of(db.asyncCommit(),
+            db.sql(CLAIM).set("feeds", feeds).column("rooms", feeds, rooms::get).set("lease_us", micros(lease)),
+            db.sql(NEXT).set("feeds", feeds));
+        return db.auto("take what is due", conn -> {
+            try (Db.Results results = db.run(conn, calls)) {
+                results.skip();
+                List<Claimed> taken = results.list(rs -> new Claimed(rs.getObject("lease_id", UUID.class), FeedRow.of(rs)));
+                Map<String, Long> next = new HashMap<>();
+                results.list(rs -> next.put(rs.getString("feed_name"), rs.getLong("wait_us")) == null);
+                return new Claims(taken, next);
+            }
+        });
+    }
+
+    /** Renews the leases on these rows, and returns those that were still held. */
+    Set<UUID> renew(Map<UUID, Long> rows, Duration lease) {
+        return db.auto("renew leases", conn -> {
+            try (Db.Results results = db.run(conn, List.of(db.asyncCommit(),
+                    db.sql(RENEW).set("leases", rows.keySet()).set("ids", rows.values()).set("lease_us", micros(lease))))) {
+                results.skip();
+                return new HashSet<>(results.list(rs -> rs.getObject("lease_id", UUID.class)));
+            }
+        });
+    }
+
+    /** Ends a turn, which does nothing if its lease was taken over. */
+    void end(FeedRow row, UUID lease, TurnEnd end) {
+        Db.Call call = switch (end) {
+            case TurnEnd.Release release -> db.sql(RELEASE).set("version", row.version()).set("polled", release.polled())
+                .set("delay_us", micros(release.delay()));
+            case TurnEnd.Fail fail -> db.sql(FAIL).set("error", fail.error()).set("delay_us", micros(fail.delay()));
+            case TurnEnd.Park _ -> db.sql(PARK);
+        };
+        update("give back " + row.feed() + "/" + row.partition(), db.asyncCommit(), call.set("id", row.id()).set("lease", lease));
+    }
+
+    /** Makes partitions that were parked due, as their source has them again. */
+    void unpark(String feed, Collection<String> partitions) {
+        update("start reading some partitions of " + feed, db.sql(UNPARK).set("feed", feed).set("partitions", partitions));
+    }
+
+    /** Makes all partitions and replays of feeds due, or if {@code partition} isn't null that one and its replays. */
+    void wake(Collection<String> feeds, @Nullable String partition) {
+        update("wake " + feeds, db.sql(WAKE).set("feeds", feeds).set("partition", partition));
+    }
+
+    /**
+     * Moves {@code row} to where {@code step} leaves it, or returns null if it changed or was paused in the meantime.
+     *
+     * @param conn    a transaction, or null for one of its own
+     * @param lease   what the row has to be taken with still
+     * @param healthy whether the page was handled to its end
+     * @param durable whether the transaction may not be lost in a crash
+     */
+    @Nullable FeedRow advance(
+        @Nullable Connection conn, FeedRow row, UUID lease, FeedStep<?> step, int ingested, int rejected, boolean healthy, boolean durable
+    ) throws SQLException {
+        List<Db.Call> calls = new ArrayList<>(3);
+        calls.add(db.sql(ADVANCE).set("id", row.id()).set("version", row.version()).set("lease", lease)
+            .set("cursor", step.cursor()).set("lower", step.lower()).set("upper", step.upper())
+            .set("scanned", step.scanned()).set("completed", step.completed())
+            .set("ingested", ingested).set("rejected", rejected).set("healthy", healthy));
+        if (!durable) {
+            calls.add(db.asyncCommit());
+        }
+        if (step.runEnded()) {
+            calls.add(endRun(row.id(), row.version() + 1, lease));
+        }
+        Db.Work<@Nullable FeedRow> work = c -> {
+            try (Db.Results results = db.run(c, calls)) {
+                List<FeedRow> moved = results.list(FeedRow::of);
+                return moved.isEmpty() ? null : moved.getFirst();
+            }
+        };
+        return conn != null ? work.run(conn)
+            : db.<@Nullable FeedRow>auto("advance " + row.feed() + "/" + row.partition(), work);
+    }
+
+    /** Lets {@code count} more failing entries of the feed be rejected. */
+    void allowSkips(String feed, int count) {
+        update("allow failing entries of " + feed + " to be skipped", db.sql(SKIP).set("feed", feed).set("count", count),
+            note(feed, null, "SKIP_FAILING", Integer.toString(count)));
+    }
+
+    /**
+     * Spends allowed skips on these failures. False if they were spent elsewhere in the meantime. This locks the feed's
+     * row, so it is left to the end of the transaction, after the handler, which may operate the feed itself.
+     */
+    boolean takeSkips(Connection conn, FeedRow row, List<String> failures) throws SQLException {
+        try (Db.Results results = db.run(conn, List.of(
+                db.sql(SKIP).set("feed", row.feed()).set("count", -failures.size()),
+                note(row.feed(), row.reads(), "SKIPPED_FAILING", String.join("\n", failures))))) {
+            return results.count() > 0;
+        }
+    }
+
+    void injected(Connection conn, FeedRow row, int count) throws SQLException {
+        db.run(conn, List.of(db.sql(INJECTED).set("id", row.id()).set("count", count),
+            note(row.feed(), row.partition(), "INJECT", Integer.toString(count)))).close();
+    }
+
+    // -------------------------------------------------------------------------
+    // Deduplication keys
+    // -------------------------------------------------------------------------
+
+    /**
+     * Claims keys of a partition and returns those that nobody claimed before.
+     *
+     * @param refresh how long after it was last seen a key is noted as seen again, or null for keys of this run only
+     */
+    Set<String> claimKeys(Connection conn, FeedRow row, Collection<String> keys, @Nullable Duration refresh) throws SQLException {
+        return new HashSet<>(db.sql(CLAIM_KEYS).set("scope", refresh != null ? row.id() : -row.id()).set("keys", keys)
+            .set("refresh_us", micros(refresh != null ? refresh : Duration.ofDays(36_500)))
+            .list(conn, rs -> rs.getString(1)));
+    }
+
+    /** Forgets the keys of the current run. */
+    void endRun(FeedRow row, UUID lease) {
+        update("forget the keys of a run of " + row.feed(), endRun(row.id(), row.version(), lease));
+    }
+
+    private Db.Call endRun(long id, long version, UUID lease) {
+        return db.sql(END_RUN).set("id", id).set("version", version).set("lease", lease);
+    }
+
+    /** Forgets the keys of the current run of a partition, or of all if null, and the lasting ones too if {@code all}. */
+    int clearKeys(String feed, @Nullable String partition, boolean all) {
+        return update("clear deduplication keys of " + feed, clear(feed, partition, all));
+    }
+
+    private Db.Call clear(String feed, @Nullable String partition, boolean all) {
+        return db.sql(CLEAR_KEYS).set("feed", feed).set("partition", partition).set("all", all);
+    }
+
+    /**
+     * Deletes keys of a partition last seen longer ago than {@code retention}, among the next {@value #BATCH} after
+     * {@code after}. Returns where to go on, or null at the end.
+     */
+    @Nullable String pruneKeys(FeedRow row, String after, Duration retention) {
+        return db.<@Nullable String>auto("delete old deduplication keys of " + row.feed(), conn ->
+            db.sql(PRUNE_KEYS).set("scope", row.id()).set("after", after).set("limit", BATCH)
+                .set("retention_us", micros(retention)).one(conn, rs -> rs.getString(1)));
+    }
+
+    void pruneReplays() {
+        update("delete old replays", db.sql(PRUNE_REPLAYS));
+    }
+
+    private static long micros(Duration duration) {
+        return duration.toNanos() / 1_000;
+    }
+
+    /** Test support: deletes everything. */
+    void reset() {
+        update("reset the feeds", db.sql(RESET));
+    }
+
+    // -------------------------------------------------------------------------
+    // Events of published feeds
+    // -------------------------------------------------------------------------
+
+    /** An event as stored. */
+    @SuppressWarnings("ArrayRecordComponent")
+    record Event(long position, UUID id, @Nullable String key, String contentType, byte[] payload, Instant appendedAt,
+                 Instant publishedAt) {}
+
+    /** Events, with the state their log was in. */
+    record Events(long trimmed, long last, Instant createdAt, List<Event> rows) {}
+
+    /** Appends events in {@code conn}'s transaction, or in one of their own if it is null. */
+    void append(@Nullable Connection conn, long log, String contentType, List<@Nullable String> keys, List<byte[]> payloads) {
+        Db.Call call = (keys.size() == 1 ? db.sql(EVENT_APPEND).set("id", UUID.randomUUID().toString()).set("key", keys.getFirst()).set("payload", payloads.getFirst())
+            : db.sql(EVENT_APPEND_ALL).column("keys", keys, key -> key).column("payloads", payloads, payload -> payload))
+            .set("log", log).set("content_type", contentType);
+        if (conn == null) {
+            update("append to a published feed", call);
+            return;
+        }
+        try {
+            call.update(conn);
+        } catch (SQLException e) {
+            throw new FeedException("Failed to append to a published feed", e);
+        }
+    }
+
+    /**
+     * Up to {@code limit} events in {@code (after, upto]}, oldest or newest first.
+     *
+     * @param number how many of the events that have no position yet to give one first, at least: as many as are to be read,
+     *               0 for none, or {@link #NUMBER_ALL} to know the end
+     */
+    Events events(long log, long after, long upto, int limit, boolean newestFirst, int number) {
+        List<Db.Call> calls = new ArrayList<>(3);
+        if (number > 0) {
+            calls.add(db.sql(EVENT_LOCK).set("log", log));
+            calls.add(db.sql(EVENT_NUMBER).set("log", log).set("limit", number == NUMBER_ALL ? BATCH : Math.max(MIN_NUMBERED, number)));
+        }
+        calls.add(db.sql(newestFirst ? EVENTS_BACKWARD : EVENTS_FORWARD).set("log", log).set("after", Math.max(0, after))
+            .set("upto", upto).set("limit", limit));
+        return db.auto("read a published feed", conn -> {
+            while (true) {
+                try (Db.Results results = db.run(conn, calls)) {
+                    boolean more = false;
+                    if (number > 0) {
+                        results.skip();
+                        more = results.list(rs -> rs.getBoolean("more")).contains(true);
+                    }
+                    List<Event> rows = new ArrayList<>();
+                    List<Events> state = results.list(rs -> {
+                        long position = rs.getLong("position");
+                        if (!rs.wasNull()) {
+                            rows.add(new Event(position, rs.getObject("event_id", UUID.class), rs.getString("event_key"),
+                                rs.getString("content_type"), rs.getBytes("payload"), Db.time(rs, "appended_at"),
+                                Db.time(rs, "published_at")));
+                        }
+                        return new Events(rs.getLong("trimmed_position"), rs.getLong("last_position"),
+                            Db.time(rs, "created_at"), rows);
+                    });
+                    if (state.isEmpty()) {
+                        throw new FeedException("The published feed has no row in the table feed");
+                    }
+                    if (!more || number != NUMBER_ALL) {
+                        return state.getFirst();
+                    }
+                }
+            }
+        });
+    }
+
+    /** The position before the first event published at or after {@code time}, or the last position. */
+    long positionAt(long log, Instant time) {
+        return number(db.sql(EVENT_AT).set("log", log).set("time", time));
+    }
+
+    /** How many events come after {@code position}, with those that have no position yet. */
+    long eventsBehind(long log, long position) {
+        return number(db.sql(EVENTS_BEHIND).set("log", log).set("position", position));
+    }
+
+    /** Deletes up to {@value #BATCH} events published longer ago than {@code retention}, and returns how many. */
+    long trimEvents(long log, Duration retention) {
+        return number(db.sql(EVENT_TRIM).set("log", log).set("limit", BATCH).set("retention_us", micros(retention)));
+    }
+
+    private long number(Db.Call call) {
+        return db.auto("read a published feed", conn -> Objects.requireNonNullElse(call.one(conn, rs -> rs.getLong(1)), 0L));
+    }
+}

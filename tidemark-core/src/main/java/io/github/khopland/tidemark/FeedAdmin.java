@@ -1,0 +1,50 @@
+package io.github.khopland.tidemark;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+
+/** Operates the feeds of an application by name, for dashboards and the like. Get it from {@link Feeds#admin()}. */
+public final class FeedAdmin {
+
+    private final Feeds feeds;
+    private final Feeds.Running running;
+    private final FeedStore store;
+
+    FeedAdmin(Feeds feeds, Feeds.Running running, FeedStore store) {
+        this.feeds = feeds;
+        this.running = running;
+        this.store = store;
+    }
+
+    /**
+     * This API with a limit on how long each of its statements on the feed tables may run, rounded up to whole seconds;
+     * one that takes longer fails. For callers that shouldn't wait on a slow query, or keep the database busy with it,
+     * such as a dashboard or a metrics scrape. Reading a feed's source, as peeking does, is up to the source.
+     */
+    public FeedAdmin withQueryTimeout(Duration timeout) {
+        return new FeedAdmin(feeds, running, store.withQueryTimeout(timeout));
+    }
+
+    /** @throws UnknownFeedException if no feed of this name is registered */
+    public FeedClient<?> feed(String name) {
+        return new FeedClient<>(feeds.require(name), running, store, null);
+    }
+
+    /**
+     * The status of every feed, in the order they were registered. The lags of a source that takes more than five seconds
+     * to tell them are unknown.
+     */
+    public List<FeedStatus> statuses() {
+        return Feed.statuses(feeds.feeds(), store.rows(feeds.feeds().stream().map(Feed::name).toList()), Feed.LAG_TIMEOUT);
+    }
+
+    /**
+     * The database's clock, moved by {@link Feeds.Builder#clockOffset} in a test. The one to measure the
+     * age of timestamps such as {@link PartitionStatus#lastMovedAt()} against, since every node shares it.
+     */
+    public Instant databaseNow() {
+        return store.now();
+    }
+}

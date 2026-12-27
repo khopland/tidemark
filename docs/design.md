@@ -12,7 +12,7 @@ How several nodes share the reading of feeds, with nothing but Postgres between 
   gives it the next one, so a reader that has passed a position can't miss an event that commits later.
 - **`feed_schema_version`** says which scripts have run.
 
-There are no functions or triggers. Every statement is a file in `feedmark-core/src/main/resources/.../sql`.
+There are no functions or triggers. Every statement is a file in `tidemark-core/src/main/resources/.../sql`.
 
 ## Who reads what
 
@@ -92,7 +92,7 @@ handler throws counts as no failure.
 
 ## The schema, and coming from Varde
 
-The library has its own scripts and its own table of versions, `feed_schema_version`, in a schema of its own (`feedmark` by
+The library has its own scripts and its own table of versions, `feed_schema_version`, in a schema of its own (`tidemark` by
 default).
 
 The feeds used to be a module of Varde, whose release 0.3.0 has the same three tables without the lease columns. The first
