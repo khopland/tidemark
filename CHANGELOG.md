@@ -19,6 +19,8 @@ The first version. It began as the feed modules of Varde, and differs from Varde
 - Events of published feeds have headers: `withHeaders(...)` for some, and `eventHeaders(...)` for all.
 - `feeds.health()` tells which feeds fail or are paused, by the health options that the feeds have.
 - Entries that are passed by are listed by `deadLetters(...)`, and handled with `retryDeadLetter(...)` or `retryDeadLetters()`.
+- `tidemark-spring-boot-starter`: feeds as beans of Spring Boot 4, events that commit with `@Transactional` methods, properties and a
+  health indicator. See [docs/spring-boot.md](docs/spring-boot.md).
 - `tidemark-micrometer`: metrics and traces, with a Grafana dashboard and alerts for Prometheus.
 - `KafkaSource` logs a warning when records were deleted before it read them, and `onGap(...)` takes the gap instead.
 - `keepUntilSent(true)` keeps the events of a published feed past their retention until every sink has sent them.

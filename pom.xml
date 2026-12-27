@@ -49,6 +49,7 @@
     <module>tidemark-test</module>
     <module>tidemark-kafka</module>
     <module>tidemark-micrometer</module>
+    <module>tidemark-spring-boot-starter</module>
   </modules>
 
   <properties>
@@ -74,6 +75,7 @@
     <nullaway.version>0.14.4</nullaway.version>
     <kafka.version>4.4.0</kafka.version>
     <micrometer.version>1.18.1</micrometer.version>
+    <spring-boot.version>4.2.1</spring-boot.version>
     <testcontainers.version>2.0.5</testcontainers.version>
   </properties>
 
@@ -97,6 +99,11 @@
       <dependency>
         <groupId>io.github.khopland.tidemark</groupId>
         <artifactId>tidemark-micrometer</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-spring-boot-starter</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

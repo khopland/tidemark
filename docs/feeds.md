@@ -319,28 +319,8 @@ An event is stored in Postgres, with the work it belongs to if you say so, and d
 | Anywhere, with `transactions(...)` set | `orderEvents.append(...)` | The transaction that the `TransactionBinding` finds |
 | Anywhere else | `orderEvents.append(...)` | Nothing: it is stored at once |
 
-A `TransactionBinding` finds the transaction of the calling thread. With Spring it is this:
-
-```java
-TransactionBinding spring = work -> {
-    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
-        return false;
-    }
-    Connection conn = DataSourceUtils.getConnection(dataSource);
-    try {
-        work.run(conn);
-    } finally {
-        DataSourceUtils.releaseConnection(conn, dataSource);
-    }
-    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-        @Override
-        public void afterCommit() {
-            work.wakeReaders(true);
-        }
-    });
-    return true;
-};
-```
+A `TransactionBinding` finds the transaction of the calling thread. The [Spring Boot starter](spring-boot.md#publishing) sets one
+for `@Transactional`. For something else, implement its `join`, which runs the work on the connection of that transaction.
 
 To append many events, use `orderEvents.appendAll(events, OrderEvent::id)`, with a function that gives each its key. It
 stores them with one statement, which is many times faster than one at a time.
@@ -480,8 +460,9 @@ In your code:
 | `VardeFeeds.builder()`, in `Varde.Builder.configure` | `Feeds.builder(dataSource)`, which you start and close yourself |
 | `ctx.push(...)`, `orderEvents.from(task)` | As [above](#with-varde) |
 | `retryPolicy(...)` | `retryBackoff(first, max)` |
-| `varde.feed.*` properties, meters, `/varde/admin/feeds` and the dashboard's page | Nothing yet: use `Feeds.Builder`, a `FeedObserver` and `Feeds.feed(name)` |
-| The health indicator | `feeds.health()` |
+| `varde-spring-boot-starter`, with `varde.feed.*` | [`tidemark-spring-boot-starter`](spring-boot.md), with `tidemark.*`. `retry.initial-delay` and `retry.max-delay` are `retry-backoff` and `max-retry-backoff` |
+| `varde-micrometer`, with meters `varde.feed.*` | [`tidemark-micrometer`](monitoring.md), with `tidemark.feed.*` |
+| `/varde/admin/feeds` and the dashboard's page | Nothing: use `Feeds.feed(name)` |
 | `JdbcFeedSource`, which took it that rows commit in order | It waits for those who write to the table, unless you call `commitOrdered()` |
 | MDC keys `varde.feed`, `varde.partition`, `varde.replay` | `feed`, `feed.partition`, `feed.replay` |
 | `tester.drain("feed.releases")` in tests | `FeedTester`, or `feeds.readDue("releases")` |
