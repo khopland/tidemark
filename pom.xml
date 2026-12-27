@@ -34,7 +34,16 @@
     <url>https://github.com/khopland/tidemark</url>
   </scm>
 
+  <distributionManagement>
+    <repository>
+      <id>github</id>
+      <name>GitHub Packages</name>
+      <url>https://maven.pkg.github.com/khopland/tidemark</url>
+    </repository>
+  </distributionManagement>
+
   <modules>
+    <module>tidemark-bom</module>
     <module>tidemark-core</module>
     <module>tidemark-web</module>
     <module>tidemark-kafka</module>
@@ -49,8 +58,6 @@
     <tidemark.test.forks>1</tidemark.test.forks>
     <!-- A test JVM lives for a minute, so the optimizing compiler costs more CPU than it saves. Empty for the JVM's defaults. -->
     <tidemark.test.jvm>-XX:TieredStopAtLevel=1 -XX:+UseSerialGC</tidemark.test.jvm>
-    <!-- Release profile: true makes `deploy` leave out Maven Central, and the SBOMs with it. `verify` is the better rehearsal. -->
-    <central.skipPublishing>false</central.skipPublishing>
 
     <jackson.version>3.3.1</jackson.version>
     <postgresql.version>42.7.15</postgresql.version>
@@ -251,6 +258,20 @@
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-install-plugin</artifactId>
+          <version>3.2.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-deploy-plugin</artifactId>
+          <version>3.2.0</version>
+          <configuration>
+            <!-- Uploads nothing until every module has passed its tests. -->
+            <deployAtEnd>true</deployAtEnd>
+          </configuration>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-gpg-plugin</artifactId>
           <version>3.2.8</version>
         </plugin>
@@ -290,8 +311,8 @@
 
   <profiles>
     <!--
-      Builds the sources and Javadoc jars, signs everything and uploads one bundle to the Central
-      Portal. The release workflow runs it on a published GitHub release; RELEASING.md has the steps.
+      Builds the sources and Javadoc jars and the SBOMs. `deploy` uploads them to GitHub Packages. The release workflow runs
+      it on a published GitHub release; RELEASING.md has the steps.
     -->
     <profile>
       <id>release</id>
@@ -366,6 +387,17 @@
               <includeTestScope>false</includeTestScope>
             </configuration>
           </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <!--
+      Not in use yet. Together with `release` it signs everything, and makes `deploy` upload one bundle to Maven Central instead
+      of to GitHub Packages.
+    -->
+    <profile>
+      <id>central</id>
+      <build>
+        <plugins>
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-gpg-plugin</artifactId>
@@ -396,7 +428,6 @@
               <autoPublish>true</autoPublish>
               <waitUntil>published</waitUntil>
               <waitMaxTime>3600</waitMaxTime>
-              <skipPublishing>${central.skipPublishing}</skipPublishing>
               <!--
                 Only the MD5 and SHA-1 checksums Central requires, not SHA-256 and SHA-512 too: four
                 files per artifact instead of six, against the namespace's monthly file limit.

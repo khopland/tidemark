@@ -81,7 +81,7 @@ final class FeedStatementPlanTest {
             st.execute("INSERT INTO " + schema + ".feed_event (log, position, event_id, appended_at, published_at, content_type, payload)"
                 + " SELECT " + log + ", i, gen_random_uuid(), now(), now() - interval '1 second' * (" + ALL + " - i), 'text', convert_to(repeat('x', 300), 'UTF8') FROM generate_series(1, " + ALL + ") i");
             st.execute("UPDATE " + schema + ".feed SET last_position = " + ALL + ", last_published_at = now() WHERE id = " + log);
-            store.append(null, log, "text", IntStream.range(0, PAGE).mapToObj(i -> "k" + i).toList(),
+            store.append(null, log, "text", Map.of("type", "paid"), IntStream.range(0, PAGE).mapToObj(i -> "k" + i).toList(),
                 IntStream.range(0, PAGE).mapToObj(_ -> new byte[1]).toList());
             if (statistics == Statistics.FRESH) {
                 st.execute("ANALYZE");
@@ -119,8 +119,8 @@ final class FeedStatementPlanTest {
         hot.put("move on", new Hot(60, _ -> assertThat(store.advance(null, row, claimed.lease(), step, 1, 0, true, false)).isNotNull()));
         hot.put("forget the keys of a run", new Hot(10, _ -> store.endRun(row, claimed.lease())));
         hot.put("go through old keys", new Hot(8_000, _ -> assertThat(store.pruneKeys(row, "", Duration.ofDays(50))).isNotNull()));
-        hot.put("append an event", new Hot(12, _ -> store.append(null, log, "text", List.of("k"), List.of(new byte[1]))));
-        hot.put("append events", new Hot(550, _ -> store.append(null, log, "text", keys, keys.stream().map(_ -> new byte[1]).toList())));
+        hot.put("append an event", new Hot(12, _ -> store.append(null, log, "text", Map.of("type", "paid"), List.of("k"), List.of(new byte[1]))));
+        hot.put("append events", new Hot(650, _ -> store.append(null, log, "text", Map.of("type", "paid"), keys, keys.stream().map(_ -> new byte[1]).toList())));
         hot.put("read events", new Hot(30, _ -> assertThat(store.events(log, 50_000, Long.MAX_VALUE, PAGE, false, 0).rows()).hasSize(PAGE)));
         hot.put("read events backward", new Hot(30, _ -> assertThat(store.events(log, 0, 50_000, PAGE, true, 0).rows()).hasSize(PAGE)));
         hot.put("read many events", new Hot(170, _ -> assertThat(store.events(log, 100, Long.MAX_VALUE, 1_000, false, 0).rows()).hasSize(1_000)));

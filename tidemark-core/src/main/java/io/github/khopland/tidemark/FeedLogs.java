@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.jspecify.annotations.Nullable;
@@ -38,6 +40,8 @@ final class FeedLogs {
     private static final Duration WAKE_DELAY = Duration.ofMillis(100);
     private static final int MAX_DELETE_BATCHES = 200;
     private static final int MAX_QUERY_LIMIT = 1_000;
+    /** Sinks add headers of their own, such as the event's id. */
+    private static final String RESERVED_HEADERS = "tidemark-";
 
     private record Document<E>(Log<E> log, FeedFormat<E> format) {}
 
@@ -89,7 +93,7 @@ final class FeedLogs {
                 try {
                     E value = Objects.requireNonNull(codec().decode(row.payload()), "decoded to null");
                     events.add(new FeedEvent<>(publication.name(), row.position(), row.id(), row.key(), value,
-                        row.contentType(), row.payload(), row.appendedAt(), row.publishedAt()));
+                        row.contentType(), row.payload(), row.headers(), row.appendedAt(), row.publishedAt()));
                 } catch (RuntimeException e) {
                     throw new FeedException(
                         "Failed to decode event " + row.position() + " of published feed '" + publication.name() + "'", e);
@@ -107,12 +111,15 @@ final class FeedLogs {
     private final AtomicBoolean waking = new AtomicBoolean();
     private final EventCodecs codecs;
     private final TransactionBinding transactions;
+    private final Supplier<Map<String, String>> headers;
     private volatile boolean attached;
     private volatile @Nullable Started started;
 
-    FeedLogs(EventCodecs codecs, TransactionBinding transactions) {
+    /** @param headers those of every event, asked for each time some are appended */
+    FeedLogs(EventCodecs codecs, TransactionBinding transactions, Supplier<Map<String, String>> headers) {
         this.codecs = codecs;
         this.transactions = transactions;
+        this.headers = headers;
     }
 
     <E> Log<E> register(FeedPublication<E> publication) {
@@ -180,7 +187,8 @@ final class FeedLogs {
 
     /** On a given connection, else in the transaction that a binding finds, else at once. */
     void append(
-        @Nullable Connection connection, @Nullable TransactionBinding given, Class<?> feed, List<@Nullable String> keys, List<?> events
+        @Nullable Connection connection, @Nullable TransactionBinding given, Class<?> feed, Map<String, String> own,
+        List<@Nullable String> keys, List<?> events
     ) {
         if (connection == null && given == null && Feed.HANDLING.isBound()) {
             throw new IllegalStateException(feed.getSimpleName() + ".append(...) in a FeedHandler would append again when the page is"
@@ -194,10 +202,13 @@ final class FeedLogs {
         FeedStore store = started().store();
         EventCodec<Object> codec = to.codec();
         List<byte[]> payloads = events.stream().map(event -> codec.encode(Objects.requireNonNull(event, "event"))).toList();
+        Map<String, String> all = new LinkedHashMap<>(headers.get());
+        all.putAll(own);
+        all.forEach(FeedLogs::checkHeader);
         TransactionBinding.Work work = new TransactionBinding.Work() {
             @Override
             public void run(Connection conn) {
-                store.append(conn, to.id, codec.contentType(), keys, payloads);
+                store.append(conn, to.id, codec.contentType(), all, keys, payloads);
             }
 
             @Override
@@ -206,7 +217,7 @@ final class FeedLogs {
             }
         };
         if (connection != null) {
-            store.append(connection, to.id, codec.contentType(), keys, payloads);
+            store.append(connection, to.id, codec.contentType(), all, keys, payloads);
             wake(to, false);
             return;
         }
@@ -217,8 +228,17 @@ final class FeedLogs {
             throw new FeedException("Failed to append to a published feed", e);
         }
         if (!joined) {
-            store.append(null, to.id, codec.contentType(), keys, payloads);
+            store.append(null, to.id, codec.contentType(), all, keys, payloads);
             wake(to, true);
+        }
+    }
+
+    private static void checkHeader(@Nullable String name, @Nullable String value) {
+        if (name == null || name.isBlank() || name.startsWith(RESERVED_HEADERS)) {
+            throw new IllegalArgumentException("A header's name can't be blank or start with '" + RESERVED_HEADERS + "', as '" + name + "' does");
+        }
+        if (value == null || name.indexOf('\0') >= 0 || value.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("Header '" + name + "' has no value, or a NUL character, which Postgres can't store");
         }
     }
 

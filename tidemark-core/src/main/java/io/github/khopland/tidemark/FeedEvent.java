@@ -1,6 +1,9 @@
 package io.github.khopland.tidemark;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -15,7 +18,8 @@ import org.jspecify.annotations.Nullable;
  * @param key         what the event is about, such as an order id, or null
  * @param value       the event
  * @param contentType short content-type tag of {@code encoded}, such as {@code json}
- * @param encoded     the event as the engine's payload codec stored it
+ * @param encoded     the event as the {@link EventCodec} of its type stored it
+ * @param headers     what the application said about it beside the event itself, see {@link PublishedFeed#withHeaders}
  * @param appendedAt  when the application appended it
  * @param publishedAt when it became readable; grows with {@code position}, and no two events share one
  * @param <E>         event type
@@ -29,6 +33,7 @@ public record FeedEvent<E>(
     E value,
     String contentType,
     byte[] encoded,
+    Map<String, String> headers,
     Instant appendedAt,
     Instant publishedAt
 ) {
@@ -38,6 +43,7 @@ public record FeedEvent<E>(
         Objects.requireNonNull(value, "value");
         Objects.requireNonNull(contentType, "contentType");
         Objects.requireNonNull(encoded, "encoded");
+        headers = Collections.unmodifiableMap(new LinkedHashMap<>(headers));
         Objects.requireNonNull(appendedAt, "appendedAt");
         Objects.requireNonNull(publishedAt, "publishedAt");
     }

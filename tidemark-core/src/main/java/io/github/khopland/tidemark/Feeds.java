@@ -37,6 +37,7 @@ import org.slf4j.LoggerFactory;
 public final class Feeds implements AutoCloseable {
 
     static final String REPLAY_LANE_PREFIX = "~replay/";
+    private static final Duration HEALTH_TIMEOUT = Duration.ofSeconds(5);
     private static final Logger log = LoggerFactory.getLogger(Feeds.class);
 
     /** What there is once the feeds have started. */
@@ -59,7 +60,7 @@ public final class Feeds implements AutoCloseable {
 
     private Feeds(Builder config) {
         this.config = config;
-        this.logs = new FeedLogs(config.codecs, config.transactions);
+        this.logs = new FeedLogs(config.codecs, config.transactions, config.eventHeaders);
         config.handlers.forEach(this::register);
         config.publications.forEach(this::register);
     }
@@ -156,6 +157,24 @@ public final class Feeds implements AutoCloseable {
     public FeedAdmin admin() {
         Running now = running();
         return new FeedAdmin(this, now, now.store());
+    }
+
+    /**
+     * How the feeds are doing, for a health check: which fail or are paused, and what {@link FeedOptions#healthOnError()} and
+     * {@link FeedOptions#healthOnPause()} make of that. It reads the database only, not the sources, for at most five seconds
+     * once it has a connection, and throws nothing if that fails.
+     */
+    public FeedHealth health() {
+        Running now = running;
+        if (now == null || !now.dispatcher().isOpen()) {
+            return FeedHealth.stopped();
+        }
+        FeedStore store = now.store().withQueryTimeout(HEALTH_TIMEOUT);
+        try {
+            return FeedHealth.of(feeds(), store.rows(List.copyOf(feeds.keySet())), store.now());
+        } catch (FeedException e) {
+            return FeedHealth.unknown(e);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -334,6 +353,7 @@ public final class Feeds implements AutoCloseable {
         private Duration shutdownTimeout = Duration.ofSeconds(30);
         private EventCodecs codecs = EventCodecs.PLAIN;
         private TransactionBinding transactions = TransactionBinding.NONE;
+        private Supplier<Map<String, String>> eventHeaders = Map::of;
         private final Map<Class<?>, Function<FeedContext, ?>> contexts = new HashMap<>();
         private Supplier<Duration> clockOffset = () -> Duration.ZERO;
         private final List<FeedHandler<?>> handlers = new ArrayList<>();
@@ -393,6 +413,16 @@ public final class Feeds implements AutoCloseable {
         /** Which transaction events are appended in when none is given (default {@link TransactionBinding#NONE}). */
         public Builder transactions(TransactionBinding transactions) {
             this.transactions = Objects.requireNonNull(transactions, "transactions");
+            return this;
+        }
+
+        /**
+         * Gives every event of {@linkplain #publish published feeds} these headers, so that the code that appends needn't know of
+         * them. Asked for each time events are appended, on the thread that does it, such as for the {@code traceparent} of the
+         * current trace. If it throws, so does the append. See {@link PublishedFeed#withHeaders}.
+         */
+        public Builder eventHeaders(Supplier<Map<String, String>> eventHeaders) {
+            this.eventHeaders = Objects.requireNonNull(eventHeaders, "eventHeaders");
             return this;
         }
 

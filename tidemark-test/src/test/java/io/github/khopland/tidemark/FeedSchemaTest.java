@@ -1,7 +1,12 @@
 package io.github.khopland.tidemark;
 
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -43,5 +48,24 @@ final class FeedSchemaTest {
         assertThat(FeedSchema.scripts("orders")).allSatisfy(script -> assertThat(script.sql()).contains("\"orders\".feed ")
             .doesNotContain("tidemark."));
         assertThatThrownBy(() -> FeedSchema.scripts("no; DROP")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** A database that has run a script doesn't run it again, so a change to it would never get there. */
+    @Test
+    void aReleasedScriptNeverChanges() throws Exception {
+        List<String> now = new ArrayList<>();
+        for (FeedSchema.Script script : FeedSchema.scripts(FeedSchema.DEFAULT_NAME)) {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(resource("schema/" + script.name() + ".sql"));
+            now.add(HexFormat.of().formatHex(hash) + "  " + script.name() + ".sql");
+        }
+        List<String> released = new String(resource("released-scripts.txt"), StandardCharsets.UTF_8).lines()
+            .filter(line -> !line.startsWith("#")).toList();
+        assertThat(now).containsAll(released);
+    }
+
+    private static byte[] resource(String name) throws Exception {
+        try (InputStream in = Objects.requireNonNull(FeedSchema.class.getResourceAsStream(name), name)) {
+            return in.readAllBytes();
+        }
     }
 }

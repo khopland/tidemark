@@ -36,9 +36,8 @@ import org.slf4j.LoggerFactory;
  * costs a {@code 304}.
  *
  * <p>Items are read in order of their time and then their id, and the cursor is the last item's
- * time and id. An item that is updated gets a later time, and is read again; give
- * its tasks a dedup key from {@link FeedItem#cursor()} rather than the id alone if updates are to
- * be handled. An item with an earlier time than one already read, as a back-dated item has, is
+ * time and id. An item that is updated gets a later time, and is read again, so
+ * a handler that stores items by their id must be ready to have it already. An item with an earlier time than one already read, as a back-dated item has, is
  * never read. Items with no date are left out, with a warning.
  *
  * <p>What a document links to is the feed's say, so links are followed only over HTTP and to the origin
