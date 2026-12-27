@@ -129,6 +129,11 @@ public final class Feed<E> {
         return name;
     }
 
+    /** The class of the handler, without what a framework has generated around it. */
+    public Class<?> handlerType() {
+        return Names.unwrapProxy(handler.getClass());
+    }
+
     public FeedSource source() {
         return source;
     }
