@@ -1,0 +1,4 @@
+io.github.khopland.tidemark.spring.TidemarkAutoConfiguration
+io.github.khopland.tidemark.spring.TidemarkHealthAutoConfiguration
+io.github.khopland.tidemark.spring.TidemarkMetricsAutoConfiguration
+io.github.khopland.tidemark.spring.TidemarkObservabilityAutoConfiguration

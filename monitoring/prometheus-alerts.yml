@@ -1,0 +1,64 @@
+# Alerts for feeds, from the meters of tidemark-micrometer. Add this file to rule_files, and set the limits to what your feeds promise.
+#
+# The gauges come from the database, so every node reports the same: hence max and not sum.
+groups:
+  - name: tidemark
+    rules:
+      - alert: TidemarkFeedFailing
+        expr: max by (job, feed, partition) (tidemark_feed_failing) == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Feed {{ $labels.feed }} does not get past an error in partition {{ $labels.partition }}'
+          description: It tries the same entries again until they work, or until someone skips them with skipFailing().
+
+      # Raise the age for a feed whose pollInterval is longer
+      - alert: TidemarkFeedStuck
+        expr: >-
+          max by (job, feed, partition) (tidemark_feed_cursor_age_seconds) > 900
+          and max by (job, feed, partition) (tidemark_feed_lag) > 0
+          unless max by (job, feed, partition) (tidemark_feed_failing) == 1
+          unless max by (job, feed, partition) (tidemark_feed_paused) == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Feed {{ $labels.feed }} has entries in partition {{ $labels.partition }} that nobody reads'
+          description: 'It has not moved for {{ $value | humanizeDuration }}, and neither fails nor is paused. Do its nodes run?'
+
+      - alert: TidemarkFeedBehind
+        expr: max by (job, feed, partition) (tidemark_feed_lag) > 1000
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Feed {{ $labels.feed }} has been behind for half an hour'
+          description: '{{ $value }} entries of partition {{ $labels.partition }} are not read yet.'
+
+      - alert: TidemarkFeedPaused
+        expr: max by (job, feed) (tidemark_feed_paused) == 1
+        for: 1d
+        labels:
+          severity: info
+        annotations:
+          summary: 'Feed {{ $labels.feed }} has been paused for a day'
+          description: It reads nothing until someone resumes it. Its status says who paused it, and why.
+
+      - alert: TidemarkFeedDeadLetters
+        expr: >-
+          max by (job, feed) (tidemark_feed_dead_letters)
+          > (max by (job, feed) (tidemark_feed_dead_letters offset 15m) or max by (job, feed) (tidemark_feed_dead_letters) * 0)
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Feed {{ $labels.feed }} passed by entries that failed, now {{ $value }}'
+          description: List them with deadLetters(), and retry them once what is wrong is fixed.
+
+      - alert: TidemarkStatusOld
+        expr: min by (job) (tidemark_feed_status_age_seconds) > 600
+        labels:
+          severity: warning
+        annotations:
+          summary: 'No node of {{ $labels.job }} has been able to ask about its feeds for {{ $value | humanizeDuration }}'
+          description: The database is slow or can't be reached, so the other meters of the feeds are old too.

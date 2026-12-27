@@ -30,6 +30,15 @@ jobs:
           cache: maven
       - run: mvn -B -ntp verify -Dembedded-postgres-binaries.version=${{ matrix.postgres }}
 
+  alerts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: >-
+          docker run --rm -v "$PWD/monitoring:/m:ro" --entrypoint promtool
+          prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 test rules /m/prometheus-alerts-test.yml
+
   # What release.yml does, without the tests and to a folder, so that a Javadoc error shows here and not at the release
   release-build:
     name: release build

@@ -25,11 +25,12 @@ import java.util.Objects;
  * @param sinks             what it is pushed to, by name
  * @param documents         what it is served as, by path
  * @param retention         how long events are kept
+ * @param keepUntilSent     whether they are kept longer than that for a sink that has not sent them
  * @param eventsPerDocument how many events each document has
  * @param <E>               event type
  */
 public record FeedPublication<E>(String name, Type eventType, Map<String, Sink<E>> sinks, Map<String, FeedFormat<E>> documents,
-                                 Duration retention, int eventsPerDocument) {
+                                 Duration retention, boolean keepUntilSent, int eventsPerDocument) {
 
     public static final Duration DEFAULT_RETENTION = Duration.ofDays(7);
     public static final int DEFAULT_EVENTS_PER_DOCUMENT = 50;
@@ -63,7 +64,7 @@ public record FeedPublication<E>(String name, Type eventType, Map<String, Sink<E
     /** Publishes {@code feed}, to nothing yet. */
     public static <E> FeedPublication<E> of(Class<? extends PublishedFeed<E>> feed) {
         return new FeedPublication<>(resolveName(feed), Names.argument(feed, PublishedFeed.class), Map.of(), Map.of(),
-            DEFAULT_RETENTION, DEFAULT_EVENTS_PER_DOCUMENT);
+            DEFAULT_RETENTION, false, DEFAULT_EVENTS_PER_DOCUMENT);
     }
 
     static String resolveName(Class<?> feed) {
@@ -89,7 +90,7 @@ public record FeedPublication<E>(String name, Type eventType, Map<String, Sink<E
      * @param name identifies the sink's saved position. Under another name it starts over as a new one.
      */
     public FeedPublication<E> to(String name, FeedSink<E> sink, StartAt startAt) {
-        return new FeedPublication<>(this.name, eventType, with(sinks, name, new Sink<>(sink, startAt)), documents, retention, eventsPerDocument);
+        return new FeedPublication<>(this.name, eventType, with(sinks, name, new Sink<>(sink, startAt)), documents, retention, keepUntilSent, eventsPerDocument);
     }
 
     /**
@@ -100,20 +101,33 @@ public record FeedPublication<E>(String name, Type eventType, Map<String, Sink<E
      *             such as {@code /feeds/orders.atom}
      */
     public FeedPublication<E> serve(String path, FeedFormat<E> format) {
-        return new FeedPublication<>(name, eventType, sinks, with(documents, path, format), retention, eventsPerDocument);
+        return new FeedPublication<>(name, eventType, sinks, with(documents, path, format), retention, keepUntilSent, eventsPerDocument);
     }
 
     /**
      * How long events are kept after they were published (default 7 days). They are then deleted
-     * even if a sink hasn't sent them; that sink stops with an error rather than skip them.
+     * even if a sink hasn't sent them, unless {@link #keepUntilSent(boolean)} says otherwise; that sink stops with an error rather than
+     * skip them.
      */
     public FeedPublication<E> retention(Duration retention) {
-        return new FeedPublication<>(name, eventType, sinks, documents, retention, eventsPerDocument);
+        return new FeedPublication<>(name, eventType, sinks, documents, retention, keepUntilSent, eventsPerDocument);
+    }
+
+    /**
+     * Whether to keep events that are older than the {@linkplain #retention retention} until every sink here has sent them
+     * (default false), so that a sink that is down or paused loses nothing. The table grows until it is back, or its feed is
+     * {@linkplain FeedClient#complete completed}.
+     *
+     * <p>If several applications on one database have the publication, say so in each. One without any sinks then deletes nothing,
+     * and leaves that to those that have them.
+     */
+    public FeedPublication<E> keepUntilSent(boolean keepUntilSent) {
+        return new FeedPublication<>(name, eventType, sinks, documents, retention, keepUntilSent, eventsPerDocument);
     }
 
     /** How many events each served document has (default {@value #DEFAULT_EVENTS_PER_DOCUMENT}). */
     public FeedPublication<E> eventsPerDocument(int eventsPerDocument) {
-        return new FeedPublication<>(name, eventType, sinks, documents, retention, eventsPerDocument);
+        return new FeedPublication<>(name, eventType, sinks, documents, retention, keepUntilSent, eventsPerDocument);
     }
 
     private <T> Map<String, T> with(Map<String, T> destinations, String key, T destination) {

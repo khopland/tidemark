@@ -382,14 +382,23 @@ final class FeedLogs {
     // Retention
     // -------------------------------------------------------------------------
 
+    /** The last position that every sink has sent, but for those that were ended. One that has not begun has sent nothing. */
+    private long sent(FeedPublication<?> publication) {
+        List<String> sinks = publication.sinks().keySet().stream().map(sink -> FeedPublication.relayName(publication.name(), sink)).toList();
+        List<FeedRow> rows = started().store().rows(sinks).stream().filter(FeedRow::isPartition).toList();
+        return sinks.isEmpty() || rows.size() < sinks.size() ? 0 : rows.stream().filter(row -> row.completedAt() == null)
+            .mapToLong(row -> row.cursor() != null ? Long.parseLong(row.cursor()) : 0).min().orElse(Long.MAX_VALUE);
+    }
+
     /** Stops early when the thread is interrupted, as it is when the feeds stop. */
     void deleteOldEvents() {
         for (Log<?> log : logs.values()) {
             try {
                 log.events(0, 0, 0, false, FeedStore.NUMBER_ALL); // so that a feed nobody reads grows old too
+                long upto = log.publication.keepUntilSent() ? sent(log.publication) : Long.MAX_VALUE;
                 long deleted = FeedStore.BATCH;
                 for (int i = 0; i < MAX_DELETE_BATCHES && deleted == FeedStore.BATCH && !Thread.currentThread().isInterrupted(); i++) {
-                    deleted = started().store().trimEvents(log.id, log.publication.retention());
+                    deleted = started().store().trimEvents(log.id, upto, log.publication.retention());
                 }
             } catch (RuntimeException e) {
                 if (!Thread.currentThread().isInterrupted()) {

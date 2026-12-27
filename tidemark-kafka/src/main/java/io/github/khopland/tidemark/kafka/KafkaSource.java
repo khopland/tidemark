@@ -21,7 +21,10 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.LogTruncationException;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
+import org.apache.kafka.clients.consumer.OffsetOutOfRangeException;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.Deserializer;
@@ -53,10 +56,12 @@ import org.slf4j.LoggerFactory;
  * part of a partition. How far a partition is behind is its end offset less the cursor.
  *
  * <p>A node keeps a consumer for each partition it read last, up to {@linkplain #maxIdleConsumers a
- * limit}, so the next read goes on with what the consumer has fetched already. An offset that is no
- * longer in the log, because retention deleted it, is read from wherever the consumer's {@code
- * auto.offset.reset} says: the earliest record unless set otherwise ({@code none} makes such reads
- * fail until an operator seeks).
+ * limit}, so the next read goes on with what the consumer has fetched already.
+ *
+ * <p>If the offset to read from is no longer in the log, mostly because retention deleted it, reading goes on from the
+ * earliest record, and the {@link KafkaGap} goes to {@linkplain #onGap the gap handler}, which logs a warning unless
+ * set otherwise. Another {@code auto.offset.reset} than {@code earliest} is left to Kafka's consumer: with {@code
+ * none} such reads fail until an operator seeks.
  *
  * @param <K> the records' keys
  * @param <V> the records' values
@@ -73,16 +78,22 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
     private final Duration pollTimeout;
     private final Duration requestTimeout;
     private final int maxIdle;
+    /** Null if such reads are the consumer's to handle. */
+    private final java.util.function.@Nullable Consumer<KafkaGap> onGap;
     /** The consumers no read uses, the last used first. */
     private final Deque<Reader<K, V>> idle = new ArrayDeque<>();
     private int opened;
 
-    private KafkaSource(String topic, Supplier<? extends Consumer<K, V>> consumers, Duration pollTimeout, Duration requestTimeout, int maxIdle) {
+    private KafkaSource(
+        String topic, Supplier<? extends Consumer<K, V>> consumers, Duration pollTimeout, Duration requestTimeout, int maxIdle,
+        java.util.function.@Nullable Consumer<KafkaGap> onGap
+    ) {
         this.topic = Objects.requireNonNull(topic, "topic");
         this.consumers = Objects.requireNonNull(consumers, "consumers");
         this.pollTimeout = pollTimeout;
         this.requestTimeout = requestTimeout;
         this.maxIdle = maxIdle;
+        this.onGap = onGap;
         if (topic.isBlank() || pollTimeout.isNegative() || !requestTimeout.isPositive() || maxIdle < 0) {
             throw new IllegalArgumentException("topic must not be blank, pollTimeout and maxIdleConsumers not negative, and requestTimeout > 0");
         }
@@ -106,25 +117,27 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
         all.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         all.putIfAbsent(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         all.putIfAbsent(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 100);
-        return of(topic, () -> new KafkaConsumer<>(all, keys.get(), values.get()));
+        KafkaSource<K, V> source = of(topic, () -> new KafkaConsumer<>(all, keys.get(), values.get()));
+        // The consumer would go to the earliest record without telling anyone. So it fails instead, and the source goes there.
+        return all.replace(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest", "none") ? source.onGap(gap -> LOGGER.warn("{}", gap)) : source;
     }
 
     /**
      * A topic read by consumers of your own making. They must not commit offsets or subscribe: the source assigns
-     * partitions and seeks.
+     * partitions and seeks. Give them {@code auto.offset.reset=none} if you set {@link #onGap}.
      */
     public static <K, V> KafkaSource<K, V> of(String topic, Supplier<? extends Consumer<K, V>> consumers) {
-        return new KafkaSource<>(topic, consumers, Duration.ofSeconds(1), Duration.ofSeconds(30), 8);
+        return new KafkaSource<>(topic, consumers, Duration.ofSeconds(1), Duration.ofSeconds(30), 8, null);
     }
 
     /** This source with another limit on how long a read waits while it can't tell whether there are records: one second unless set. */
     public KafkaSource<K, V> pollTimeout(Duration timeout) {
-        return new KafkaSource<>(topic, consumers, timeout, requestTimeout, maxIdle);
+        return new KafkaSource<>(topic, consumers, timeout, requestTimeout, maxIdle, onGap);
     }
 
     /** This source with another limit on how long a call for partitions, offsets or a position takes before it fails: 30 seconds unless set. */
     public KafkaSource<K, V> requestTimeout(Duration timeout) {
-        return new KafkaSource<>(topic, consumers, pollTimeout, timeout, maxIdle);
+        return new KafkaSource<>(topic, consumers, pollTimeout, timeout, maxIdle, onGap);
     }
 
     /**
@@ -132,7 +145,19 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
      * reads, to keep what is fetched for each of them.
      */
     public KafkaSource<K, V> maxIdleConsumers(int consumers) {
-        return new KafkaSource<>(topic, this.consumers, pollTimeout, requestTimeout, consumers);
+        return new KafkaSource<>(topic, this.consumers, pollTimeout, requestTimeout, consumers, onGap);
+    }
+
+    /**
+     * This source calling {@code handler} when the offset to read from is no longer in the log, rather than log a
+     * warning. If it throws, the read fails, and is retried until an operator moves the cursor past the gap. It can be
+     * called more than once for a gap, since the read it belongs to may be repeated, and also by a replay or a peek.
+     *
+     * <p>It is called only if the consumers fail for such an offset: those made from a configuration with {@code
+     * auto.offset.reset} {@code earliest}, which is the default, or {@code none}.
+     */
+    public KafkaSource<K, V> onGap(java.util.function.Consumer<KafkaGap> handler) {
+        return new KafkaSource<>(topic, consumers, pollTimeout, requestTimeout, maxIdle, Objects.requireNonNull(handler, "handler"));
     }
 
     /** {@code Kafka topic <name>}. */
@@ -226,7 +251,7 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
         return use(tp, reader -> {
             reader.goOn(tp, cursor);
             if (reader.ahead.isEmpty()) {
-                reader.ahead = poll(reader.consumer, tp, Long.MAX_VALUE);
+                reader.ahead = pollOverGap(reader, tp, cursor);
             }
             if (reader.ahead.isEmpty()) {
                 reader.next = reader.consumer.position(tp, requestTimeout);
@@ -299,6 +324,23 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
                 || (end != Long.MAX_VALUE && consumer.position(tp, requestTimeout) >= end)) {
                 return records;
             }
+        }
+    }
+
+    /** Polls the records after the cursor, or if its offset is gone, tells the gap handler and polls those there are. */
+    private List<ConsumerRecord<K, V>> pollOverGap(Reader<K, V> reader, TopicPartition tp, long cursor) {
+        try {
+            return poll(reader.consumer, tp, Long.MAX_VALUE);
+        } catch (OffsetOutOfRangeException e) {
+            if (onGap == null) {
+                throw e;
+            }
+            // Of a log that was cut and written on, the records up to the cut are those that were read.
+            @Nullable OffsetAndMetadata cut = e instanceof LogTruncationException truncated ? truncated.divergentOffsets().get(tp) : null;
+            long next = cut != null ? cut.offset() : beginning(reader.consumer, tp);
+            onGap.accept(new KafkaGap(topic, tp.partition(), cursor, next));
+            reader.seek(tp, next);
+            return poll(reader.consumer, tp, Long.MAX_VALUE);
         }
     }
 

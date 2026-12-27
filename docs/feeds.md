@@ -70,6 +70,25 @@ SQL to `ctx.beforeCommit(conn -> ...)`. `ctx.afterCommit(...)` runs something on
 While `onEntry`, `onPage`, or `onDeadLetter` runs, the SLF4J MDC has `feed` and `feed.partition`, and `feed.replay` with the
 id of the replay if it is one.
 
+### Dead letters
+
+An entry that is passed by, under `PoisonPolicy.DEAD_LETTER` or after `skipFailing`, is noted in the database with its position
+and its error, in the transaction that moves on. Handle it once a fix is deployed:
+
+```java
+FeedClient<Order> orders = feeds.of(OrdersFeed.class);
+orders.deadLetters(100);          // newest first
+orders.peekBackward(Position.cursor(letter.cursor()), 1); // what the entry is, if the source can read backward
+orders.retryDeadLetter(letter.id());
+orders.retryDeadLetters();        // all of them, oldest first. Those that fail again stay
+orders.discardDeadLetter(letter.id());
+```
+
+A retry reads the entry from the source again, so the source must still have it and be `Bounded`: tables, Kafka, published feeds,
+`LogSource` and `WebFeedSource` are, and `letter.retryable()` says so for each. Messages of an `AckSource` are listed too, but
+only their broker can give them again. The entry is handled after those that came later, so check for that if the order matters.
+Dead letters are kept for 90 days, or until the feed is reset or sought to the beginning, when everything is read again.
+
 ### What a handler can count on
 
 - One node reads a partition at a time. If a node dies, another goes on when its lease has run out (`lease`, 30 seconds).
@@ -182,6 +201,16 @@ A node keeps a consumer for each partition it reads, up to `maxIdleConsumers` (8
 Kafka has sent already. Raise it if a node reads more partitions than that. Consumers are not shared between threads, and
 each gets deserializers of its own from the suppliers you pass.
 
+If retention deletes records before the feed has read them, it goes on with the oldest there are and logs a warning. Take the
+`KafkaGap` yourself with `onGap(...)`, to count it or raise an alarm. If your handler throws, the feed stays where it is until
+someone seeks past the gap:
+
+```java
+KafkaSource.strings("orders", "kafka:9092").onGap(gap -> {
+    throw new IllegalStateException(gap.toString());
+});
+```
+
 ### Database tables
 
 `JdbcFeedSource.table` takes a table in Postgres with its schema and an alias, such as `shop.orders o`, and a `bigint` column that
@@ -211,6 +240,7 @@ feeds.of(ReleasesFeed.class).partition("eu").seek(Position.at(yesterday));
 ```
 
 - **Control:** `pause` (with a reason), `resume`, `pollNow`, `complete`, `reset`, `clearDeduplicationKeys`, `skipFailing`
+- **Passed by:** `deadLetters`, `retryDeadLetter`, `retryDeadLetters`, `discardDeadLetter`; see [dead letters](#dead-letters)
 - **Position:** `seek(Position)`, where a position is `Position.BEGINNING`, `CURRENT`, `LATEST`, `Position.at(time)` or
   `Position.cursor(text)`
 - **Look without moving:** `peek`, `peekBackward`, `status`, `history` (the latest 100 actions)
@@ -250,10 +280,8 @@ restart them: a source that is down would restart every one.
 
 ### Metrics
 
-`feeds.admin().withQueryTimeout(Duration.ofSeconds(5))` limits how long each of its statements may run, for callers such as
-a dashboard that shouldn't wait on a slow database.
-
-Give `Feeds.builder(...)` a `FeedObserver` to measure or trace each page.
+`tidemark-micrometer` has metrics and traces, with a Grafana dashboard and alerts; see [Monitoring](monitoring.md). For something
+else, pass a `FeedObserver` to the builder.
 
 ## Publishing a feed
 
@@ -291,28 +319,8 @@ An event is stored in Postgres, with the work it belongs to if you say so, and d
 | Anywhere, with `transactions(...)` set | `orderEvents.append(...)` | The transaction that the `TransactionBinding` finds |
 | Anywhere else | `orderEvents.append(...)` | Nothing: it is stored at once |
 
-A `TransactionBinding` finds the transaction of the calling thread. With Spring it is this:
-
-```java
-TransactionBinding spring = work -> {
-    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
-        return false;
-    }
-    Connection conn = DataSourceUtils.getConnection(dataSource);
-    try {
-        work.run(conn);
-    } finally {
-        DataSourceUtils.releaseConnection(conn, dataSource);
-    }
-    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-        @Override
-        public void afterCommit() {
-            work.wakeReaders(true);
-        }
-    });
-    return true;
-};
-```
+A `TransactionBinding` finds the transaction of the calling thread. The [Spring Boot starter](spring-boot.md#publishing) sets one
+for `@Transactional`. For something else, implement its `join`, which runs the work on the connection of that transaction.
 
 To append many events, use `orderEvents.appendAll(events, OrderEvent::id)`, with a function that gives each its key. It
 stores them with one statement, which is many times faster than one at a time.
@@ -376,6 +384,11 @@ is never missed.
 
 Events are deleted when their retention is over, even if a sink has not sent them. That sink then stops with an error
 instead of skipping them; `seek(Position.BEGINNING)` lets it go on with the oldest event left.
+
+With `keepUntilSent(true)`, events that are too old stay until every sink has sent them, so a sink that is down for longer than
+the retention loses nothing. The table then grows until the sink is back, or you `complete()` its feed, so watch its lag. If
+several applications on the same database publish the feed, set it in each: one without sinks deletes nothing and leaves that to
+those that have them.
 
 ## Testing
 
@@ -447,8 +460,9 @@ In your code:
 | `VardeFeeds.builder()`, in `Varde.Builder.configure` | `Feeds.builder(dataSource)`, which you start and close yourself |
 | `ctx.push(...)`, `orderEvents.from(task)` | As [above](#with-varde) |
 | `retryPolicy(...)` | `retryBackoff(first, max)` |
-| `varde.feed.*` properties, meters, `/varde/admin/feeds` and the dashboard's page | Nothing yet: use `Feeds.Builder`, a `FeedObserver` and `Feeds.feed(name)` |
-| The health indicator | `feeds.health()` |
+| `varde-spring-boot-starter`, with `varde.feed.*` | [`tidemark-spring-boot-starter`](spring-boot.md), with `tidemark.*`. `retry.initial-delay` and `retry.max-delay` are `retry-backoff` and `max-retry-backoff` |
+| `varde-micrometer`, with meters `varde.feed.*` | [`tidemark-micrometer`](monitoring.md), with `tidemark.feed.*` |
+| `/varde/admin/feeds` and the dashboard's page | Nothing: use `Feeds.feed(name)` |
 | `JdbcFeedSource`, which took it that rows commit in order | It waits for those who write to the table, unless you call `commitOrdered()` |
 | MDC keys `varde.feed`, `varde.partition`, `varde.replay` | `feed`, `feed.partition`, `feed.replay` |
 | `tester.drain("feed.releases")` in tests | `FeedTester`, or `feeds.readDue("releases")` |

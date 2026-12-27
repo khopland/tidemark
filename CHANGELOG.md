@@ -18,6 +18,12 @@ The first version. It began as the feed modules of Varde, and differs from Varde
   to the table, and refuses views and standbys, where it can't see them. `commitOrdered()` reads as before.
 - Events of published feeds have headers: `withHeaders(...)` for some, and `eventHeaders(...)` for all.
 - `feeds.health()` tells which feeds fail or are paused, by the health options that the feeds have.
+- Entries that are passed by are listed by `deadLetters(...)`, and handled with `retryDeadLetter(...)` or `retryDeadLetters()`.
+- `tidemark-spring-boot-starter`: feeds as beans of Spring Boot 4, events that commit with `@Transactional` methods, properties and a
+  health indicator. See [docs/spring-boot.md](docs/spring-boot.md).
+- `tidemark-micrometer`: metrics and traces, with a Grafana dashboard and alerts for Prometheus.
+- `KafkaSource` logs a warning when records were deleted before it read them, and `onGap(...)` takes the gap instead.
+- `keepUntilSent(true)` keeps the events of a published feed past their retention until every sink has sent them.
 - `tidemark-bom` has the versions of all modules. Releases are on GitHub Packages.
 - The sources for RabbitMQ and SQS are left out.
 - Tasks of Varde can still commit with a page, and events with a task; see [docs/feeds.md](docs/feeds.md#with-varde).

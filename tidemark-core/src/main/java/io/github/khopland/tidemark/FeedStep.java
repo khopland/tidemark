@@ -45,12 +45,11 @@ record FeedStep<E>(
     }
 
     /** This step cut short after {@code last}, or null if the source can't tell where that is. */
-    <C> @Nullable FeedStep<E> until(Feed<E> feed, FeedRow row, E last) {
+    @Nullable FeedStep<E> until(Feed<E> feed, FeedRow row, E last) {
         if (!feed.source().supports(Bounded.class) || (!row.isReplay() && feed.readsBackward(row.scanned()))) {
             return null;
         }
-        String after = Feed.encode(feed.<C>cursorSource().cursors(), feed.<Bounded<E, C>>source(Bounded.class).after(row.reads(), last));
-        return new FeedStep<>(entries, after, row.lower(), row.upper(), false, false, true, false, false, true);
+        return new FeedStep<>(entries, feed.after(row.reads(), last), row.lower(), row.upper(), false, false, true, false, false, true);
     }
 
     static <E, C> FeedStep<E> read(Feed<E> feed, FeedRow row) throws Exception {

@@ -45,7 +45,7 @@ final class FeedSchemaTest {
 
     @Test
     void theScriptsAreForTheSchemaAskedFor() {
-        assertThat(FeedSchema.scripts("orders")).allSatisfy(script -> assertThat(script.sql()).contains("\"orders\".feed ")
+        assertThat(FeedSchema.scripts("orders")).allSatisfy(script -> assertThat(script.sql()).contains("\"orders\".feed_")
             .doesNotContain("tidemark."));
         assertThatThrownBy(() -> FeedSchema.scripts("no; DROP")).isInstanceOf(IllegalArgumentException.class);
     }

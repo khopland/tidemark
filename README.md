@@ -117,6 +117,8 @@ scope `read:packages`. Put it in `~/.m2/settings.xml`, under the id of the repos
 | `tidemark-core` | The feeds, published feeds, and sources for database tables and changing partitions. Needs only the Postgres driver and SLF4J |
 | `tidemark-web` | Atom, RSS, JSON Feed, HTTP APIs, server-sent events and log files |
 | `tidemark-kafka` | A Kafka topic as a source or a sink |
+| `tidemark-spring-boot-starter` | Feeds as Spring beans, and events that commit with `@Transactional` methods |
+| `tidemark-micrometer` | Metrics and traces, for Prometheus, OpenTelemetry and others |
 | `tidemark-test` | A JUnit extension, sources in memory and test kits for your own sources |
 
 Postgres 15 to 19.
@@ -124,6 +126,8 @@ Postgres 15 to 19.
 ## Documentation
 
 - [Feeds](docs/feeds.md): how to read, operate, publish and test them
+- [Spring Boot](docs/spring-boot.md): feeds as beans, with properties, health and metrics
+- [Monitoring](docs/monitoring.md): health, metrics, a Grafana dashboard and alerts
 - [Design](docs/design.md): how the nodes share the work, and what happens when one fails
 - [Changelog](CHANGELOG.md), and [how a release is made](RELEASING.md)
 

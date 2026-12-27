@@ -14,6 +14,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.tidemark.FeedObserver.PollOutcome;
 import io.github.khopland.tidemark.source.AckSource;
+import io.github.khopland.tidemark.source.Bounded;
 import io.github.khopland.tidemark.source.Delivery;
 
 import org.jspecify.annotations.Nullable;
@@ -78,25 +79,56 @@ final class FeedPoller {
             ingested, rejected, System.nanoTime() - start));
     }
 
-    /** Runs entries that no source gave through the feed, without moving it. */
-    <E> int inject(Feed<E> feed, String partition, List<E> entries) throws Exception {
+    private FeedRow active(Feed<?> feed, String partition) {
         FeedRow row = feed.has(partition) ? store.row(feed.name(), partition) : null;
         if (row == null) {
             throw new IllegalStateException("Partition '" + partition + "' is not active");
         }
+        return row;
+    }
+
+    /** Runs entries that no source gave through the feed, without moving it. */
+    <E> int inject(Feed<E> feed, String partition, List<E> entries) throws Exception {
+        FeedRow row = active(feed, partition);
         Page<E, ?> page = new Page<>(feed, row, null);
         try (FeedTx tx = new FeedTx(dataSource, true);
              var _ = MDC.putCloseable("feed", feed.name());
              var _ = MDC.putCloseable("feed.partition", partition)) {
             page.handle(tx, entries, feed.options().dedupScope() == DedupScope.PERSISTENT);
             if (page.ingested > 0) {
-                store.injected(tx.connection(), row, page.ingested);
+                store.injected(tx.connection(), row, page.ingested, "INJECT", Integer.toString(page.ingested));
                 tx.commit();
                 page.committed = tx;
             }
         }
         page.afterCommit();
         return page.ingested;
+    }
+
+    /** Handles the entry of a dead letter, which is gone when that commits. False if somebody else was first. */
+    <E> boolean retry(Feed<E> feed, FeedStore.Letter dead) throws Exception {
+        DeadLetter letter = dead.letter();
+        String partition = letter.partition();
+        FeedRow row = active(feed, partition);
+        Page<E, ?> page = new Page<>(feed, row, null);
+        try (var _ = MDC.putCloseable("feed", feed.name()); var _ = MDC.putCloseable("feed.partition", partition)) {
+            E entry = feed.find(partition, dead.before(), Objects.requireNonNull(letter.cursor(), "cursor"));
+            try (FeedTx tx = new FeedTx(dataSource, true)) {
+                if (!store.takeDeadLetter(tx.connection(), feed.name(), letter.id())) {
+                    return false;
+                }
+                page.handle(tx, List.of(entry), feed.options().dedupScope() == DedupScope.PERSISTENT);
+                store.injected(tx.connection(), row, page.ingested, "RETRY_DEAD_LETTER", letter.cursor());
+                tx.commit();
+                page.committed = tx;
+            }
+        } catch (Throwable t) {
+            Exception e = Failures.asException(t);
+            store.deadLetterFailed(feed.name(), letter.id(), truncate(e.toString()));
+            throw e;
+        }
+        page.afterCommit();
+        return true;
     }
 
     /** One page of a partition or replay. */
@@ -351,7 +383,7 @@ final class FeedPoller {
             Exception cause = failure != null ? failure : Objects.requireNonNull(poison.failure());
             String error = truncate(!feed.acknowledged() ? cause.toString() : "delivery " + poison.receipt()
                 + (poison.decoded() ? " failed to filter or route: " : " can't be decoded: ") + cause);
-                        if (feed.options().poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
+            if (feed.options().poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
                 log.error("Feed {}: {}; rejecting it (DEAD_LETTER)", name(), error, cause);
             } else if (skipped.size() < row.skips()) {
                 skipped.add(error);
@@ -367,7 +399,20 @@ final class FeedPoller {
                 feed.deadLetter(poison.entry(), cause, new FeedContext(row, tx, contexts));
                 tx.flush();
             }
+            keep(tx, poison, error);
             done(poison, rejected);
+        }
+
+        /** Notes where to find an entry that is passed by, if it can be read again. */
+        private void keep(FeedTx tx, Delivery<E, R> poison, String error) throws SQLException {
+            String before = null;
+            String cursor = null;
+            if (!feed.acknowledged() && feed.source().supports(Bounded.class)) {
+                cursor = feed.after(row.reads(), poison.entry());
+                boolean backward = !row.isReplay() && feed.readsBackward(row.scanned());
+                before = backward ? null : last != null ? feed.after(row.reads(), last) : row.cursor();
+            }
+            store.putDeadLetter(tx.connection(), row, before, cursor, error);
         }
 
         private void done(Delivery<E, R> delivery, List<R> how) {

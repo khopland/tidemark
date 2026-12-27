@@ -59,6 +59,13 @@ final class FeedStore {
     private static final Sql CLEAR_KEYS = sql("clear_keys");
     private static final Sql END_RUN = sql("end_run");
     private static final Sql PRUNE_KEYS = sql("prune_keys");
+    private static final Sql LETTER_PUT = sql("dead_letter_put");
+    private static final Sql LETTERS = sql("dead_letters");
+    private static final Sql LETTER_TAKE = sql("dead_letter_take");
+    private static final Sql LETTER_FAILED = sql("dead_letter_failed");
+    private static final Sql LETTERS_CLEAR = sql("dead_letter_clear");
+    private static final Sql LETTERS_PRUNE = sql("dead_letter_prune");
+    private static final Sql LETTERS_COUNT = sql("dead_letter_count");
     private static final Sql RESET = sql("reset");
     private static final Sql EVENT_APPEND = sql("event_append");
     private static final Sql EVENT_APPEND_ALL = sql("event_append_all");
@@ -151,10 +158,14 @@ final class FeedStore {
     /**
      * Moves partitions, as {@code action} in the history of {@code partition}, or of the feed if null. That ends a run.
      *
-     * @param forget the lasting deduplication keys too
+     * @param forget the lasting deduplication keys too, and the dead letters, as everything is read again
      */
     void seek(String feed, @Nullable String partition, List<Start> to, boolean forget, String action, String detail) {
-        update("seek " + feed, put(SEEK, to), clear(feed, partition, forget), note(feed, partition, action, detail));
+        List<Db.Call> calls = new ArrayList<>(List.of(put(SEEK, to), clear(feed, partition, forget), note(feed, partition, action, detail)));
+        if (forget) {
+            calls.add(db.sql(LETTERS_CLEAR).set("feed", feed).set("partition", partition));
+        }
+        update("seek " + feed, calls.toArray(Db.Call[]::new));
     }
 
     void pause(String feed, @Nullable String partition, boolean paused, @Nullable String reason, @Nullable String by) {
@@ -295,9 +306,53 @@ final class FeedStore {
         }
     }
 
-    void injected(Connection conn, FeedRow row, int count) throws SQLException {
+    /** Counts entries that were handled without moving the partition, as {@code action} in its history. */
+    void injected(Connection conn, FeedRow row, int count, String action, String detail) throws SQLException {
         db.run(conn, List.of(db.sql(INJECTED).set("id", row.id()).set("count", count),
-            note(row.feed(), row.partition(), "INJECT", Integer.toString(count)))).close();
+            note(row.feed(), row.partition(), action, detail))).close();
+    }
+
+    // -------------------------------------------------------------------------
+    // Dead letters
+    // -------------------------------------------------------------------------
+
+    /** A dead letter, and where to read forward from to find its entry, or null to read backward from its cursor. */
+    record Letter(DeadLetter letter, @Nullable String before) {}
+
+    void putDeadLetter(Connection conn, FeedRow row, @Nullable String before, @Nullable String cursor, String error) throws SQLException {
+        db.sql(LETTER_PUT).set("feed", row.feed()).set("partition", row.reads()).set("before", before).set("cursor", cursor)
+            .set("error", error).update(conn);
+    }
+
+    /** The newest, of one partition or of all if null; or only the one with {@code id}. */
+    List<Letter> deadLetters(String feed, @Nullable String partition, @Nullable Long id, int limit) {
+        return db.auto("read the dead letters of " + feed, conn ->
+            db.sql(LETTERS).set("feed", feed).set("partition", partition).set("id", id).set("limit", limit).list(conn, rs ->
+                new Letter(new DeadLetter(rs.getLong("id"), feed, rs.getString("partition_name"), rs.getString("cursor_value"),
+                    rs.getString("error"), Db.time(rs, "failed_at")), rs.getString("before_cursor"))));
+    }
+
+    /** Deletes a dead letter in {@code conn}'s transaction, or in one of its own if it is null. False if there is none. */
+    boolean takeDeadLetter(@Nullable Connection conn, String feed, long id) throws SQLException {
+        Db.Call call = db.sql(LETTER_TAKE).set("feed", feed).set("id", id);
+        return (conn != null ? call.update(conn) : update("discard a dead letter of " + feed, call)) > 0;
+    }
+
+    void deadLetterFailed(String feed, long id, String error) {
+        update("note why a dead letter of " + feed + " failed", db.sql(LETTER_FAILED).set("id", id).set("error", error));
+    }
+
+    /** How many there are of each feed that has any. */
+    Map<String, Long> countDeadLetters(List<String> feeds) {
+        return db.auto("count dead letters", conn -> {
+            Map<String, Long> counts = new HashMap<>();
+            db.sql(LETTERS_COUNT).set("feeds", feeds).list(conn, rs -> counts.put(rs.getString("feed_name"), rs.getLong("letters")) == null);
+            return counts;
+        });
+    }
+
+    void pruneDeadLetters() {
+        update("delete old dead letters", db.sql(LETTERS_PRUNE));
     }
 
     // -------------------------------------------------------------------------
@@ -455,9 +510,9 @@ final class FeedStore {
         return number(db.sql(EVENTS_BEHIND).set("log", log).set("position", position));
     }
 
-    /** Deletes up to {@value #BATCH} events published longer ago than {@code retention}, and returns how many. */
-    long trimEvents(long log, Duration retention) {
-        return number(db.sql(EVENT_TRIM).set("log", log).set("limit", BATCH).set("retention_us", micros(retention)));
+    /** Deletes up to {@value #BATCH} events, up to a position, published longer ago than {@code retention}. Returns how many. */
+    long trimEvents(long log, long upto, Duration retention) {
+        return number(db.sql(EVENT_TRIM).set("log", log).set("limit", BATCH).set("upto", upto).set("retention_us", micros(retention)));
     }
 
     private long number(Db.Call call) {
