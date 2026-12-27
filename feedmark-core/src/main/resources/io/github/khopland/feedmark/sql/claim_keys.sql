@@ -1,6 +1,6 @@
 -- Returns the keys nobody claimed before. One that was seen already is noted as seen now, but not each time.
 WITH claimed AS (
-    INSERT INTO varde.feed_seen_key AS k (scope, seen_at, dedup_key)
+    INSERT INTO feedmark.feed_seen_key AS k (scope, seen_at, dedup_key)
     SELECT :scope::bigint, :now, u.dedup_key
     FROM unnest(:keys::text[]) AS u(dedup_key)
     ORDER BY u.dedup_key COLLATE "C"

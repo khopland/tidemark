@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -6,11 +6,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiFunction;
 
-import io.github.khopland.varde.feed.FeedEvent;
-import io.github.khopland.varde.feed.FeedFormat;
-import io.github.khopland.varde.feed.FeedPage;
+import io.github.khopland.feedmark.FeedEvent;
+import io.github.khopland.feedmark.FeedFormat;
+import io.github.khopland.feedmark.FeedPage;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -29,7 +28,6 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * @param <E> event type
  */
-@Experimental
 public record JsonFeedFormat<E>(
     String title,
     BiFunction<? super FeedEvent<E>, ? super FeedItem, FeedItem> mapper,

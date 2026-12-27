@@ -1,15 +1,14 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.net.URI;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.ReverseCursorSource;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.source.ReverseCursorSource;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -17,7 +16,6 @@ import org.jspecify.annotations.Nullable;
  * {@code next-archive} links or backward along {@code prev-archive}. Unlike {@link WebFeedSource}, which goes by the
  * entries' times, it reads entries that are back-dated or have no date too.
  */
-@Experimental
 public final class AtomArchiveSource implements ReverseCursorSource<FeedItem, ArchiveCursor> {
 
     private static final String ACCEPT = "application/atom+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5";

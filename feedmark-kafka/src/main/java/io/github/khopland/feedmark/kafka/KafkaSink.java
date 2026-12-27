@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.kafka;
+package io.github.khopland.feedmark.kafka;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -11,8 +11,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import io.github.khopland.varde.feed.FeedEvent;
-import io.github.khopland.varde.feed.FeedSink;
+import io.github.khopland.feedmark.FeedEvent;
+import io.github.khopland.feedmark.FeedSink;
 
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
@@ -21,7 +21,6 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -44,7 +43,6 @@ import org.jspecify.annotations.Nullable;
  *
  * @param <E> event type
  */
-@Experimental
 public final class KafkaSink<E> implements FeedSink<E> {
 
     /** Header with the event's id, the same each time the event is sent. */

@@ -1,8 +1,8 @@
 /**
- * {@link io.github.khopland.varde.feed.kafka.KafkaSource}: a Kafka topic as a feed. Nothing here
+ * {@link io.github.khopland.feedmark.kafka.KafkaSource}: a Kafka topic as a feed. Nothing here
  * is null unless marked {@code @Nullable}.
  */
 @NullMarked
-package io.github.khopland.varde.feed.kafka;
+package io.github.khopland.feedmark.kafka;
 
 import org.jspecify.annotations.NullMarked;

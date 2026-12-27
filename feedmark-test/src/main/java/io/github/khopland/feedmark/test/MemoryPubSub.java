@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.util.List;
 import java.util.Map;
@@ -7,14 +7,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.LiveSource;
+import io.github.khopland.feedmark.source.FeedSource;
+import io.github.khopland.feedmark.source.LiveSource;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * Publish and subscribe in memory, for tests of a feed read through a
- * {@link io.github.khopland.varde.feed.source.LiveBridge}: a message published goes to whoever
+ * {@link io.github.khopland.feedmark.source.LiveBridge}: a message published goes to whoever
  * is subscribed to its partition then, and to no one else, as Redis Pub/Sub does. Share one
  * between the engines of a test, each with a bridge of its own, as nodes share a broker.
  *
@@ -26,7 +25,6 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
  *
  * @param <E> a message
  */
-@Experimental
 public final class MemoryPubSub<E> implements LiveSource<E> {
 
     private final List<String> partitions;

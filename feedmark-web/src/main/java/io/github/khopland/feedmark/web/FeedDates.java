@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.time.DateTimeException;
 import java.time.Instant;

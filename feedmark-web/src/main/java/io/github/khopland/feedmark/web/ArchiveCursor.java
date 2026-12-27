@@ -1,11 +1,10 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.net.URI;
 import java.util.Objects;
 
-import io.github.khopland.varde.feed.source.CursorCodec;
+import io.github.khopland.feedmark.source.CursorCodec;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -16,7 +15,6 @@ import org.jspecify.annotations.Nullable;
  * @param entryId the entry reached, null at the start of the document, or empty once a backward read has been through
  *                the oldest one
  */
-@Experimental
 public record ArchiveCursor(URI page, @Nullable String entryId) {
 
     static final CursorCodec<ArchiveCursor> CODEC = CursorCodec.of(

@@ -1,5 +1,5 @@
 -- Creates rows, or moves the partitions that exist
-INSERT INTO varde.feed AS p (feed_name, partition_name, cursor_value, lower_cursor, upper_cursor, scanned, replay_of,
+INSERT INTO feedmark.feed AS p (feed_name, partition_name, cursor_value, lower_cursor, upper_cursor, scanned, replay_of,
                              paused_at, paused_reason)
 SELECT v.feed_name, v.partition_name, v.cursor_value, v.lower_cursor, v.upper_cursor, COALESCE(v.scanned, false),
        v.replay_of, CASE WHEN v.paused_reason IS NOT NULL THEN :now END, v.paused_reason

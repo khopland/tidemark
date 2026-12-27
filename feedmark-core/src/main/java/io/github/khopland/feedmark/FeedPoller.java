@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.sql.SQLException;
 import java.time.Duration;
@@ -14,10 +14,10 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.engine.EngineSupport;
-import io.github.khopland.varde.feed.FeedObserver.PollOutcome;
-import io.github.khopland.varde.feed.source.AckSource;
-import io.github.khopland.varde.feed.source.Delivery;
-import io.github.khopland.varde.feed.source.PartitionedSource;
+import io.github.khopland.feedmark.FeedObserver.PollOutcome;
+import io.github.khopland.feedmark.source.AckSource;
+import io.github.khopland.feedmark.source.Delivery;
+import io.github.khopland.feedmark.source.PartitionedSource;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;

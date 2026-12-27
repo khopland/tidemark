@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.kafka;
+package io.github.khopland.feedmark.kafka;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
-import io.github.khopland.varde.feed.FeedEvent;
+import io.github.khopland.feedmark.FeedEvent;
 
 import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;

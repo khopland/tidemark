@@ -1,18 +1,17 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
-import io.github.khopland.varde.feed.source.Bounded;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.SeeksToLatest;
-import io.github.khopland.varde.feed.source.TimeSeekable;
+import io.github.khopland.feedmark.source.Bounded;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.CursorSource;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.source.SeeksToLatest;
+import io.github.khopland.feedmark.source.TimeSeekable;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,7 +23,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * empty-feed cursor stability, and any optional capabilities ({@link Bounded}, {@link TimeSeekable},
  * {@link SeeksToLatest}).
  */
-@Experimental
 public abstract class CursorSourceTck<E, C> {
 
     private interface Check<E, C> {

@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.source;
+package io.github.khopland.feedmark.source;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -9,7 +9,6 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,12 +16,11 @@ import org.slf4j.LoggerFactory;
 /**
  * A {@link CursorSource} whose partitions come and go while it runs, each read from a source of its own. It asks which
  * there are when the feed starts, every {@code keeperInterval}, and when the feed is told to
- * {@link io.github.khopland.varde.feed.FeedClient#pollNow() poll now}.
+ * {@link io.github.khopland.feedmark.FeedClient#pollNow() poll now}.
  *
  * @param <E> entry type
  * @param <C> cursor type of every partition
  */
-@Experimental
 public final class PartitionedSource<E, C> implements ReverseCursorSource<E, C>, Bounded<E, C>, TimeSeekable<C>, Lag<C> {
 
     private static final Logger log = LoggerFactory.getLogger(PartitionedSource.class);

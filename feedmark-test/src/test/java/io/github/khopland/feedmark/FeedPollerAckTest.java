@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -19,9 +19,9 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.Db;
 import io.github.khopland.varde.engine.SqlSchema;
-import io.github.khopland.varde.feed.source.AckSource;
-import io.github.khopland.varde.feed.source.Delivery;
-import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.feedmark.source.AckSource;
+import io.github.khopland.feedmark.source.Delivery;
+import io.github.khopland.feedmark.source.FeedSource;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.BeforeEach;

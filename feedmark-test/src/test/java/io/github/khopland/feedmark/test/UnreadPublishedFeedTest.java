@@ -1,15 +1,15 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import io.github.khopland.varde.feed.FeedFormat;
-import io.github.khopland.varde.feed.FeedPage;
-import io.github.khopland.varde.feed.FeedPublication;
-import io.github.khopland.varde.feed.PublishedFeed;
-import io.github.khopland.varde.feed.VardeFeeds;
+import io.github.khopland.feedmark.FeedFormat;
+import io.github.khopland.feedmark.FeedPage;
+import io.github.khopland.feedmark.FeedPublication;
+import io.github.khopland.feedmark.PublishedFeed;
+import io.github.khopland.feedmark.VardeFeeds;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;

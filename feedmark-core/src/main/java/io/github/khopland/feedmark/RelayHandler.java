@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.util.List;
 

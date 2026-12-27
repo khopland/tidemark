@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -32,7 +32,7 @@ import io.github.khopland.varde.TransactionBinding.ActiveTransaction;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.extension.ExtensionContext;
-import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.feedmark.source.FeedSource;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;

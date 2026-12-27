@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.source;
+package io.github.khopland.feedmark.source;
 
 import java.time.Clock;
 import java.time.Duration;

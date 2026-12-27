@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -19,11 +19,11 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.PartitionedSource;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.CursorSource;
+import io.github.khopland.feedmark.source.FeedSource;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.source.PartitionedSource;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;

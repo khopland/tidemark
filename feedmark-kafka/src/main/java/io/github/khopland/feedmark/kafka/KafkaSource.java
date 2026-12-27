@@ -1,11 +1,11 @@
-package io.github.khopland.varde.feed.kafka;
+package io.github.khopland.feedmark.kafka;
 
-import io.github.khopland.varde.feed.source.Bounded;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.Lag;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.ReverseCursorSource;
-import io.github.khopland.varde.feed.source.TimeSeekable;
+import io.github.khopland.feedmark.source.Bounded;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.Lag;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.source.ReverseCursorSource;
+import io.github.khopland.feedmark.source.TimeSeekable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -26,7 +26,6 @@ import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,7 +61,6 @@ import org.slf4j.LoggerFactory;
  * @param <K> the records' keys
  * @param <V> the records' values
  */
-@Experimental
 public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerRecord<K, V>, Long>, Bounded<ConsumerRecord<K, V>, Long>,
     TimeSeekable<Long>, Lag<Long> {
 

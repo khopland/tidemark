@@ -1,2 +1,2 @@
-WITH events AS (DELETE FROM varde.feed_event), keys AS (DELETE FROM varde.feed_seen_key)
-DELETE FROM varde.feed
+WITH events AS (DELETE FROM feedmark.feed_event), keys AS (DELETE FROM feedmark.feed_seen_key)
+DELETE FROM feedmark.feed

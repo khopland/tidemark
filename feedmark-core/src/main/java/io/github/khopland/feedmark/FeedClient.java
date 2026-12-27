@@ -1,15 +1,14 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.VardeEngine;
-import io.github.khopland.varde.feed.source.ReverseCursorSource;
+import io.github.khopland.feedmark.source.ReverseCursorSource;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -26,7 +25,6 @@ import org.jspecify.annotations.Nullable;
  *
  * @param <E> feed entry type
  */
-@Experimental
 public final class FeedClient<E> {
 
     private final Feed<E> feed;

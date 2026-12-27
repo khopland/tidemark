@@ -1,9 +1,9 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.util.ArrayList;
 import java.util.List;
 
-import io.github.khopland.varde.feed.source.CursorSource;
+import io.github.khopland.feedmark.source.CursorSource;
 
 class MemoryFeedTckTest extends CursorSourceTck<String, Long> {
 

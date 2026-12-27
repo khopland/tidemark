@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import io.github.khopland.varde.engine.EngineSupport;
 

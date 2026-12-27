@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.net.URI;
 import java.time.Instant;
@@ -11,14 +11,13 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 
-import io.github.khopland.varde.feed.source.Bounded;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.SeeksToLatest;
-import io.github.khopland.varde.feed.source.TimeSeekable;
+import io.github.khopland.feedmark.source.Bounded;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.CursorSource;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.source.SeeksToLatest;
+import io.github.khopland.feedmark.source.TimeSeekable;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,7 +44,6 @@ import org.slf4j.LoggerFactory;
  * <p>What a document links to is the feed's say, so links are followed only over HTTP and to the origin
  * of the feed or of the document itself, unless {@linkplain HttpOption#followOtherOrigins told otherwise}.
  */
-@Experimental
 public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, Bounded<FeedItem, ItemCursor>,
     TimeSeekable<ItemCursor>, SeeksToLatest<ItemCursor> {
 

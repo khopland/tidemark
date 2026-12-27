@@ -1,4 +1,4 @@
 @NullMarked
-package io.github.khopland.varde.feed.sql;
+package io.github.khopland.feedmark.sql;
 
 import org.jspecify.annotations.NullMarked;

@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.io.FilterInputStream;
 import java.io.IOException;

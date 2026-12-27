@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -29,17 +29,17 @@ import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedEvent;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedPublication;
-import io.github.khopland.varde.feed.FeedSink;
-import io.github.khopland.varde.feed.PartitionStatus;
-import io.github.khopland.varde.feed.Position;
-import io.github.khopland.varde.feed.PublishedFeed;
-import io.github.khopland.varde.feed.StartAt;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.feedmark.FeedContext;
+import io.github.khopland.feedmark.FeedEvent;
+import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedPublication;
+import io.github.khopland.feedmark.FeedSink;
+import io.github.khopland.feedmark.PartitionStatus;
+import io.github.khopland.feedmark.Position;
+import io.github.khopland.feedmark.PublishedFeed;
+import io.github.khopland.feedmark.StartAt;
+import io.github.khopland.feedmark.VardeFeeds;
+import io.github.khopland.feedmark.source.FeedSource;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.jspecify.annotations.Nullable;

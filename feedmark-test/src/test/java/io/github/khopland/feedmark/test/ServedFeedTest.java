@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -11,20 +11,20 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 
-import io.github.khopland.varde.feed.FeedResponse;
-import io.github.khopland.varde.feed.FeedPublication;
-import io.github.khopland.varde.feed.FeedSink;
-import io.github.khopland.varde.feed.PublishedFeed;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.web.AtomFormat;
-import io.github.khopland.varde.feed.web.FeedItem;
-import io.github.khopland.varde.feed.web.ItemCursor;
-import io.github.khopland.varde.feed.web.JsonFeedFormat;
-import io.github.khopland.varde.feed.web.PublishedEntry;
-import io.github.khopland.varde.feed.web.PublishedFeedSource;
-import io.github.khopland.varde.feed.web.SequenceJsonFormat;
-import io.github.khopland.varde.feed.web.WebFeedSource;
+import io.github.khopland.feedmark.FeedResponse;
+import io.github.khopland.feedmark.FeedPublication;
+import io.github.khopland.feedmark.FeedSink;
+import io.github.khopland.feedmark.PublishedFeed;
+import io.github.khopland.feedmark.VardeFeeds;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.web.AtomFormat;
+import io.github.khopland.feedmark.web.FeedItem;
+import io.github.khopland.feedmark.web.ItemCursor;
+import io.github.khopland.feedmark.web.JsonFeedFormat;
+import io.github.khopland.feedmark.web.PublishedEntry;
+import io.github.khopland.feedmark.web.PublishedFeedSource;
+import io.github.khopland.feedmark.web.SequenceJsonFormat;
+import io.github.khopland.feedmark.web.WebFeedSource;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import com.sun.net.httpserver.HttpServer;

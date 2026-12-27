@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -8,11 +8,11 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.stream.Stream;
 
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.Lag;
-import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.CursorSource;
+import io.github.khopland.feedmark.source.FeedSource;
+import io.github.khopland.feedmark.source.Lag;
+import io.github.khopland.feedmark.source.Page;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;

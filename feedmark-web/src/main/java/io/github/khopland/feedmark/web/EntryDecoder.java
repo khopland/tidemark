@@ -1,10 +1,9 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.nio.charset.StandardCharsets;
 
 import tools.jackson.databind.json.JsonMapper;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * What a framed record of a {@link LogSource} becomes: text, a parsed JSON value, a protobuf
@@ -13,7 +12,6 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
  *
  * @param <E> what a record becomes
  */
-@Experimental
 @FunctionalInterface
 public interface EntryDecoder<E> {
 

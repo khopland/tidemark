@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;

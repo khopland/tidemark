@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -11,15 +11,13 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeException;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
  * What {@link FeedHandler#onEntry(Object, FeedContext)} and {@link FeedHandler#onPage(List, FeedContext)} write with.
  * Tasks pushed here and SQL on {@link #connection()} commit together with the feed's new position, or, for an
- * {@link io.github.khopland.varde.feed.source.AckSource}, before the deliveries are acknowledged.
+ * {@link io.github.khopland.feedmark.source.AckSource}, before the deliveries are acknowledged.
  */
-@Experimental
 public final class FeedContext {
 
     private final String partition;

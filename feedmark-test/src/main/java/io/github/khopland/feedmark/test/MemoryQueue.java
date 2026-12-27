@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -7,10 +7,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-import io.github.khopland.varde.feed.source.AckSource;
-import io.github.khopland.varde.feed.source.Delivery;
+import io.github.khopland.feedmark.source.AckSource;
+import io.github.khopland.feedmark.source.Delivery;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * A queue in memory, for tests: what is received is hidden until it is acknowledged (deleted),
@@ -25,7 +24,6 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
  *
  * @param <E> a message
  */
-@Experimental
 public final class MemoryQueue<E> implements AckSource<E, Long> {
 
     private record Message<E>(E entry, long visibleAt) {}

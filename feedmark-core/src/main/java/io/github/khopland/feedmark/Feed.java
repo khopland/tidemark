@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -22,20 +22,19 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.engine.EngineSupport;
-import io.github.khopland.varde.feed.source.AckSource;
-import io.github.khopland.varde.feed.source.Bounded;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.Lag;
-import io.github.khopland.varde.feed.source.LiveBridge;
-import io.github.khopland.varde.feed.source.LiveSource;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.ReverseCursorSource;
-import io.github.khopland.varde.feed.source.SeeksToLatest;
-import io.github.khopland.varde.feed.source.TimeSeekable;
+import io.github.khopland.feedmark.source.AckSource;
+import io.github.khopland.feedmark.source.Bounded;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.CursorSource;
+import io.github.khopland.feedmark.source.FeedSource;
+import io.github.khopland.feedmark.source.Lag;
+import io.github.khopland.feedmark.source.LiveBridge;
+import io.github.khopland.feedmark.source.LiveSource;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.source.ReverseCursorSource;
+import io.github.khopland.feedmark.source.SeeksToLatest;
+import io.github.khopland.feedmark.source.TimeSeekable;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,7 +44,6 @@ import org.slf4j.LoggerFactory;
  *
  * @param <E> feed entry type
  */
-@Experimental
 public final class Feed<E> {
 
     public static final int MAX_NAME_LENGTH = 64;

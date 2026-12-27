@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.net.URI;
 import java.time.Duration;
@@ -30,7 +30,6 @@ import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.InternalTopicRegistrar;
 import io.github.khopland.varde.extension.TopicExtension;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,7 +47,6 @@ import org.slf4j.LoggerFactory;
  * varde.start();
  * }</pre>
  */
-@Experimental
 public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable {
 
     /** Header attached to every task enqueued by a bounded range replay. */

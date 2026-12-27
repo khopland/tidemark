@@ -1,8 +1,7 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.time.Instant;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -17,7 +16,6 @@ import org.jspecify.annotations.Nullable;
  * @param lastError the latest failure, or {@code null} when healthy
  * @param completed nothing more is read, unless the partition is sought
  */
-@Experimental
 public record PartitionStatus(
     String feed,
     String partition,

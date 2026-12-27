@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.sql.Connection;
 import java.time.Duration;
@@ -9,9 +9,9 @@ import java.util.concurrent.TimeUnit;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.feed.FeedPublication;
-import io.github.khopland.varde.feed.PublishedFeed;
-import io.github.khopland.varde.feed.VardeFeeds;
+import io.github.khopland.feedmark.FeedPublication;
+import io.github.khopland.feedmark.PublishedFeed;
+import io.github.khopland.feedmark.VardeFeeds;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;

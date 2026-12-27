@@ -1,10 +1,9 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -21,7 +20,6 @@ import org.jspecify.annotations.Nullable;
  * @param publishedAt when it became readable; grows with {@code position}, and no two events share one
  * @param <E>         event type
  */
-@Experimental
 @SuppressWarnings("ArrayRecordComponent")
 public record FeedEvent<E>(
     String feed,

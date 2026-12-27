@@ -1,8 +1,7 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.util.List;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * Sends the events of a {@link PublishedFeed} to another system, such as a broker or a webhook.
@@ -12,7 +11,6 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
  *
  * @param <E> event type
  */
-@Experimental
 @FunctionalInterface
 public interface FeedSink<E> extends AutoCloseable {
 

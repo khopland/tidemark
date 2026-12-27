@@ -1,17 +1,16 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
-import io.github.khopland.varde.feed.source.Bounded;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.SeeksToLatest;
+import io.github.khopland.feedmark.source.Bounded;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.CursorSource;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.source.SeeksToLatest;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,7 +28,6 @@ import org.slf4j.LoggerFactory;
  *
  * @param <E> what a record becomes
  */
-@Experimental
 public final class LogSource<E> implements CursorSource<LogSource.Entry<E>, Long>, Bounded<LogSource.Entry<E>, Long>,
     SeeksToLatest<Long> {
 

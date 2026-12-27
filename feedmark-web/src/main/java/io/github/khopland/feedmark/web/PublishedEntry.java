@@ -1,10 +1,9 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -17,7 +16,6 @@ import org.jspecify.annotations.Nullable;
  * @param appendedAt  when the publisher's transaction appended it
  * @param publishedAt when the publisher gave it its position
  */
-@Experimental
 public record PublishedEntry<E>(long position, UUID id, @Nullable String key, E payload, Instant appendedAt, Instant publishedAt) {
 
     public PublishedEntry {

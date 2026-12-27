@@ -1,12 +1,10 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
- * What a feed does with an entry it can't take: one its {@link io.github.khopland.varde.feed.source.AckSource source} can't
+ * What a feed does with an entry it can't take: one its {@link io.github.khopland.feedmark.source.AckSource source} can't
  * decode, or whose filter or handler throws. Set it with {@link FeedOptions.Builder#poisonPolicy}.
  */
-@Experimental
 public enum PoisonPolicy {
 
     /**
@@ -19,7 +17,7 @@ public enum PoisonPolicy {
 
     /**
      * The failing entry is given to {@link FeedHandler#onDeadLetter} and passed by. A queue's delivery is also {@linkplain
-     * io.github.khopland.varde.feed.source.AckSource#reject rejected}: use this only when the broker keeps those, as a
+     * io.github.khopland.feedmark.source.AckSource#reject rejected}: use this only when the broker keeps those, as a
      * RabbitMQ queue with a dead-letter exchange does, or an SQS queue with a redrive policy, read by a source told to
      * leave rejected messages to it. Counted in {@link PartitionStatus#itemsRejected()}.
      */

@@ -1,9 +1,8 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.util.List;
 import java.util.Objects;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * Read-only page returned by {@link FeedClient#peek} and its kin.
@@ -11,7 +10,6 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
  *
  * @param <E> feed entry type
  */
-@Experimental
 public record PeekPage<E>(
     String feed,
     String partition,

@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -17,16 +17,16 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedOptions;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.sql.JdbcFeedSource;
-import io.github.khopland.varde.feed.sql.JdbcRow;
-import io.github.khopland.varde.feed.web.HttpApiSource;
+import io.github.khopland.feedmark.FeedContext;
+import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedOptions;
+import io.github.khopland.feedmark.VardeFeeds;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.FeedSource;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.sql.JdbcFeedSource;
+import io.github.khopland.feedmark.sql.JdbcRow;
+import io.github.khopland.feedmark.web.HttpApiSource;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.AfterEach;

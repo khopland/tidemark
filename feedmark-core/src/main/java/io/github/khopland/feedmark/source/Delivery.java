@@ -1,18 +1,17 @@
-package io.github.khopland.varde.feed.source;
+package io.github.khopland.feedmark.source;
 
 import java.util.Objects;
 import java.util.function.Function;
 
 import io.github.khopland.varde.engine.EngineSupport;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
  * A message received from an {@link AckSource}, with the receipt that acknowledges it.
  *
  * <p>A source that can't decode a message returns {@link #undecodable} in its place rather than
- * throwing or dropping it, so the feed's {@link io.github.khopland.varde.feed.PoisonPolicy} decides
+ * throwing or dropping it, so the feed's {@link io.github.khopland.feedmark.PoisonPolicy} decides
  * what happens to it, and the rest of the batch isn't lost.
  *
  * @param value   what {@link #entry} returns, or null if the message couldn't be decoded
@@ -20,7 +19,6 @@ import org.jspecify.annotations.Nullable;
  * @param <E>     entry type
  * @param <R>     receipt type
  */
-@Experimental
 public record Delivery<E, R>(@Nullable E value, R receipt, @Nullable Exception failure) {
 
     public Delivery {

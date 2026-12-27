@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -10,11 +10,10 @@ import javax.xml.stream.XMLOutputFactory;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamWriter;
 
-import io.github.khopland.varde.feed.FeedEvent;
-import io.github.khopland.varde.feed.FeedFormat;
-import io.github.khopland.varde.feed.FeedPage;
+import io.github.khopland.feedmark.FeedEvent;
+import io.github.khopland.feedmark.FeedFormat;
+import io.github.khopland.feedmark.FeedPage;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -31,7 +30,6 @@ import org.jspecify.annotations.Nullable;
  *
  * @param <E> event type
  */
-@Experimental
 public record AtomFormat<E>(
     String title,
     BiFunction<? super FeedEvent<E>, ? super FeedItem, FeedItem> mapper,

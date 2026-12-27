@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -17,10 +17,10 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import io.github.khopland.varde.feed.FeedEvent;
-import io.github.khopland.varde.feed.FeedPage;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.feedmark.FeedEvent;
+import io.github.khopland.feedmark.FeedPage;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.Page;
 
 import org.junit.jupiter.api.Test;
 

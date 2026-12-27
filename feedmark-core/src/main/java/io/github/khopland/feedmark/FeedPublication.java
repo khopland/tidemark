@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -9,7 +9,6 @@ import java.util.Set;
 import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TypeRef;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * Where a {@link PublishedFeed} goes: the sinks it is pushed to, the documents it is served as, and
@@ -33,7 +32,6 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
  * @param eventsPerDocument how many events each document has
  * @param <E>               event type
  */
-@Experimental
 public record FeedPublication<E>(String name, TypeRef<E> eventType, Map<String, Sink<E>> sinks, Map<String, FeedFormat<E>> documents,
                                  Duration retention, int eventsPerDocument) {
 

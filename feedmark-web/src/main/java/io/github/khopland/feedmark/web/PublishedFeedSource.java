@@ -1,19 +1,18 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 
-import io.github.khopland.varde.feed.source.Bounded;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.Lag;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.ReverseCursorSource;
-import io.github.khopland.varde.feed.source.TimeSeekable;
-import io.github.khopland.varde.feed.web.SequenceJsonFormat.Document;
+import io.github.khopland.feedmark.source.Bounded;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.Lag;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.source.ReverseCursorSource;
+import io.github.khopland.feedmark.source.TimeSeekable;
+import io.github.khopland.feedmark.web.SequenceJsonFormat.Document;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.json.JsonMapper;
@@ -24,7 +23,6 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * @param <E> event type
  */
-@Experimental
 public final class PublishedFeedSource<E> implements ReverseCursorSource<PublishedEntry<E>, Long>, Bounded<PublishedEntry<E>, Long>,
     TimeSeekable<Long>, Lag<Long> {
 

@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.time.Duration;
 import java.util.List;
@@ -9,12 +9,12 @@ import java.util.function.Consumer;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedOptions;
-import io.github.khopland.varde.feed.PoisonPolicy;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.feedmark.FeedContext;
+import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedOptions;
+import io.github.khopland.feedmark.PoisonPolicy;
+import io.github.khopland.feedmark.VardeFeeds;
+import io.github.khopland.feedmark.source.FeedSource;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import org.junit.jupiter.params.ParameterizedTest;

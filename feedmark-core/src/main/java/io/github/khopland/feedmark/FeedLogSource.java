@@ -1,14 +1,14 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.time.Instant;
 import java.util.List;
 
-import io.github.khopland.varde.feed.source.Bounded;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.Lag;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.ReverseCursorSource;
-import io.github.khopland.varde.feed.source.TimeSeekable;
+import io.github.khopland.feedmark.source.Bounded;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.Lag;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.source.ReverseCursorSource;
+import io.github.khopland.feedmark.source.TimeSeekable;
 
 import org.jspecify.annotations.Nullable;
 

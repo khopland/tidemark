@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.kafka;
+package io.github.khopland.feedmark.kafka;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -11,7 +11,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.feedmark.source.Page;
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;

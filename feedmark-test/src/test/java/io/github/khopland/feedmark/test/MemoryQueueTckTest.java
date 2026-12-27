@@ -1,10 +1,10 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-import io.github.khopland.varde.feed.source.AckSource;
+import io.github.khopland.feedmark.source.AckSource;
 
 class MemoryQueueTckTest extends AckSourceTck<String, Long> {
 

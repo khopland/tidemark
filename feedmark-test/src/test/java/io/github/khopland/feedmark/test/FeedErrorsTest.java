@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
@@ -16,20 +16,20 @@ import java.util.function.BooleanSupplier;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedObserver;
-import io.github.khopland.varde.feed.FeedOptions;
-import io.github.khopland.varde.feed.PartitionStatus;
-import io.github.khopland.varde.feed.PoisonPolicy;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.web.HttpApiSource;
-import io.github.khopland.varde.feed.web.HttpOption;
-import io.github.khopland.varde.feed.web.HttpTransport;
+import io.github.khopland.feedmark.FeedContext;
+import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedObserver;
+import io.github.khopland.feedmark.FeedOptions;
+import io.github.khopland.feedmark.PartitionStatus;
+import io.github.khopland.feedmark.PoisonPolicy;
+import io.github.khopland.feedmark.VardeFeeds;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.CursorSource;
+import io.github.khopland.feedmark.source.FeedSource;
+import io.github.khopland.feedmark.source.Page;
+import io.github.khopland.feedmark.web.HttpApiSource;
+import io.github.khopland.feedmark.web.HttpOption;
+import io.github.khopland.feedmark.web.HttpTransport;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import com.sun.net.httpserver.HttpServer;

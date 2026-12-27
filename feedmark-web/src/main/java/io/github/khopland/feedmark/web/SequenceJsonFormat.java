@@ -1,22 +1,20 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.util.List;
 
-import io.github.khopland.varde.feed.FeedFormat;
-import io.github.khopland.varde.feed.FeedPage;
+import io.github.khopland.feedmark.FeedFormat;
+import io.github.khopland.feedmark.FeedPage;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Serves a {@link io.github.khopland.varde.feed.PublishedFeed} as JSON that a {@link PublishedFeedSource} reads with
+ * Serves a {@link io.github.khopland.feedmark.PublishedFeed} as JSON that a {@link PublishedFeedSource} reads with
  * everything the feed can do: {@code ?after=<position>&limit=<n>} forward, {@code ?before=<position>&limit=<n>} backward,
  * {@code ?limit=0} for how far it goes, and {@code ?at=<iso-instant>} for the position at a time.
  *
  * @param mapper writes the events
  */
-@Experimental
 public record SequenceJsonFormat<E>(JsonMapper mapper) implements FeedFormat<E> {
 
     record Document<E>(String feed, long trimmed, long last, boolean more, @Nullable Long atPosition, List<PublishedEntry<E>> events) {}

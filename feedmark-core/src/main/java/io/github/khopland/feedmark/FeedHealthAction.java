@@ -1,6 +1,5 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * How a feed's trouble affects aggregate health checks such as Spring Boot Actuator's
@@ -8,7 +7,6 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
  * {@link FeedOptions#healthGracePeriod()} has passed, and {@link FeedOptions#healthOnPause()} to a paused feed or
  * unfinished paused partition once {@link FeedOptions#pauseGracePeriod()} has passed.
  */
-@Experimental
 public enum FeedHealthAction {
 
     /** Reports {@code DOWN}. */

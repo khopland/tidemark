@@ -1,10 +1,8 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** How the records of a {@link LogSource} are told apart in its bytes. */
-@Experimental
 public enum Framing {
 
     /**

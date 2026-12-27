@@ -1,4 +1,4 @@
-package io.github.khopland.varde.feed.test;
+package io.github.khopland.feedmark.test;
 
 import java.time.Duration;
 import java.util.List;
@@ -9,16 +9,16 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedDirection;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedOptions;
-import io.github.khopland.varde.feed.FeedStatus;
-import io.github.khopland.varde.feed.PartitionStatus;
-import io.github.khopland.varde.feed.PeekPage;
-import io.github.khopland.varde.feed.Position;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.feedmark.FeedContext;
+import io.github.khopland.feedmark.FeedDirection;
+import io.github.khopland.feedmark.FeedHandler;
+import io.github.khopland.feedmark.FeedOptions;
+import io.github.khopland.feedmark.FeedStatus;
+import io.github.khopland.feedmark.PartitionStatus;
+import io.github.khopland.feedmark.PeekPage;
+import io.github.khopland.feedmark.Position;
+import io.github.khopland.feedmark.VardeFeeds;
+import io.github.khopland.feedmark.source.FeedSource;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;

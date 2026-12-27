@@ -1,14 +1,13 @@
-package io.github.khopland.varde.feed.web;
+package io.github.khopland.feedmark.web;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.feedmark.source.CursorCodec;
+import io.github.khopland.feedmark.source.CursorSource;
+import io.github.khopland.feedmark.source.Page;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * An HTTP API that gives entries after a cursor, such as {@code GET /events?after=<cursor>&limit=<max>}.
@@ -25,7 +24,6 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
  * <p>{@code max} is the feed's page size, 500 unless set, or less if so many entries are larger than {@link
  * HttpOption#maxSize}. Set a smaller page size if the API refuses that many.
  */
-@Experimental
 public final class HttpApiSource<E, C> implements CursorSource<E, C> {
 
     @FunctionalInterface

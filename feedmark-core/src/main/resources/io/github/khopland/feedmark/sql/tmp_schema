@@ -2,7 +2,7 @@
 
 -- One row for each feed (partition_name ''), each of its partitions, and each replay ('~replay/<id>'). A partition is
 -- read while neither it nor its feed is paused; pausing the feed leaves the partitions' own rows alone.
-CREATE TABLE IF NOT EXISTS varde.feed (
+CREATE TABLE IF NOT EXISTS feedmark.feed (
     id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     feed_name         text NOT NULL,
     partition_name    text NOT NULL,
@@ -38,21 +38,21 @@ CREATE TABLE IF NOT EXISTS varde.feed (
 
 -- Deduplication keys. The scope is the id of the partition's row, or minus the id for keys that are forgotten when the
 -- pass or burst ends (DedupScope.RUN). The keeper walks the index to find keys that are too old, and needs no heap for it.
-CREATE TABLE IF NOT EXISTS varde.feed_seen_key (
+CREATE TABLE IF NOT EXISTS feedmark.feed_seen_key (
     scope      bigint NOT NULL,
     seen_at    timestamptz NOT NULL,
     dedup_key  text COLLATE "C" NOT NULL,
     PRIMARY KEY (scope, dedup_key) INCLUDE (seen_at)
 );
 
-CREATE SEQUENCE IF NOT EXISTS varde.feed_event_seq;
+CREATE SEQUENCE IF NOT EXISTS feedmark.feed_event_seq;
 
 -- Events of published feeds. An event commits with a negative position, below those appended before it. The first reader
 -- after that gives it the next positive one. Positions and published_at therefore grow in the order events became
 -- visible, and a reader that has passed a position cannot miss an event that commits later.
-CREATE TABLE IF NOT EXISTS varde.feed_event (
-    log           bigint NOT NULL, -- the published feed's id in varde.feed
-    position      bigint NOT NULL DEFAULT -nextval('varde.feed_event_seq'),
+CREATE TABLE IF NOT EXISTS feedmark.feed_event (
+    log           bigint NOT NULL, -- the published feed's id in feedmark.feed
+    position      bigint NOT NULL DEFAULT -nextval('feedmark.feed_event_seq'),
     event_id      uuid NOT NULL,
     appended_at   timestamptz NOT NULL,
     published_at  timestamptz,
@@ -62,6 +62,6 @@ CREATE TABLE IF NOT EXISTS varde.feed_event (
     PRIMARY KEY (log, position)
 );
 
-INSERT INTO varde.schema_version (version, needs, module, description)
+INSERT INTO feedmark.schema_version (version, needs, module, description)
 VALUES (3, 3, 'varde-feed', 'varde-feed tables')
 ON CONFLICT (version) DO NOTHING;

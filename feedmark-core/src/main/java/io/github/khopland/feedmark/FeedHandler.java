@@ -1,11 +1,10 @@
-package io.github.khopland.varde.feed;
+package io.github.khopland.feedmark;
 
 import java.util.ArrayList;
 import java.util.List;
 
-import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.feedmark.source.FeedSource;
 
-import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -19,17 +18,16 @@ import org.jspecify.annotations.Nullable;
  * <p>Override at least one of {@link #onEntry(Object, FeedContext)} or
  * {@link #onPage(List, FeedContext)}. All SQL executed on {@link FeedContext#connection()} and all
  * tasks emitted via {@link FeedContext} commit atomically with the feed cursor advance (or before
- * broker acknowledgement for {@link io.github.khopland.varde.feed.source.AckSource} feeds).
+ * broker acknowledgement for {@link io.github.khopland.feedmark.source.AckSource} feeds).
  *
  * @param <E> feed entry type
  */
-@Experimental
 public interface FeedHandler<E> {
 
     /**
-     * Returns the {@link FeedSource} to read ({@link io.github.khopland.varde.feed.source.CursorSource},
-     * {@link io.github.khopland.varde.feed.source.AckSource}, or
-     * {@link io.github.khopland.varde.feed.source.LiveSource}). Called once when the feed is compiled
+     * Returns the {@link FeedSource} to read ({@link io.github.khopland.feedmark.source.CursorSource},
+     * {@link io.github.khopland.feedmark.source.AckSource}, or
+     * {@link io.github.khopland.feedmark.source.LiveSource}). Called once when the feed is compiled
      * before startup.
      */
     FeedSource source();
