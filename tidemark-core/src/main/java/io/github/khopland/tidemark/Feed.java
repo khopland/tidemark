@@ -165,7 +165,7 @@ public final class Feed<E> {
         }
     }
 
-    int commitLanes() {
+    public int commitLanes() {
         return spec.commitLanes();
     }
 

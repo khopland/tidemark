@@ -17,6 +17,12 @@ import org.jspecify.annotations.Nullable;
  */
 public final class FeedContext {
 
+    /** Binds one item to a {@link PreparedStatement} in {@link #batchUpdate}. */
+    @FunctionalInterface
+    public interface StatementBinder<T> {
+        void bind(PreparedStatement ps, T item) throws SQLException;
+    }
+
     /** Work in the transaction of a page. */
     @FunctionalInterface
     public interface SqlWork {
@@ -74,6 +80,26 @@ public final class FeedContext {
                 ps.setObject(i + 1, args[i]);
             }
             return ps.executeUpdate();
+        }
+    }
+
+    /**
+     * Executes a batched parameterized {@code INSERT}, {@code UPDATE}, or {@code DELETE} for all
+     * {@code items} in a single JDBC batch round-trip inside the page's transaction.
+     */
+    public <T> int[] batchUpdate(String sql, java.util.Collection<T> items, StatementBinder<T> binder) throws SQLException {
+        Objects.requireNonNull(sql, "sql");
+        Objects.requireNonNull(items, "items");
+        Objects.requireNonNull(binder, "binder");
+        if (items.isEmpty()) {
+            return new int[0];
+        }
+        try (PreparedStatement ps = connection().prepareStatement(sql)) {
+            for (T item : items) {
+                binder.bind(ps, item);
+                ps.addBatch();
+            }
+            return ps.executeBatch();
         }
     }
 

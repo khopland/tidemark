@@ -215,6 +215,9 @@ public final class TidemarkStudio {
             sb.append("{\"name\":\"").append(esc(s.feed())).append('"');
             sb.append(",\"paused\":").append(s.paused());
             sb.append(",\"direction\":\"").append(s.direction()).append('"');
+            sb.append(",\"priority\":\"").append(meta != null ? meta.priority() : "NORMAL").append('"');
+            sb.append(",\"commitLanes\":").append(meta != null ? meta.commitLanes() : 1);
+            sb.append(",\"effectivePageSize\":").append(meta != null ? meta.effectivePageSize() : 0);
             sb.append(",\"deadLetters\":").append(s.deadLetters());
             sb.append(",\"shadowOf\":").append(shadowOf != null ? "\"" + esc(shadowOf) + "\"" : "null");
             sb.append(",\"shadowDiffs\":").append(shadowDiffCount);

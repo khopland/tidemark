@@ -18,7 +18,7 @@
 - **`tidemark-cdc`:** native PostgreSQL logical replication (`pgoutput`) `PostgresCdcSource` with `Lsn` cursors and leased slot failover.
 - **`tidemark-web`:** added `WebhookSink` (Standard Webhooks HMAC-SHA256 signing + per-endpoint circuit breaker), `WebhookIngress` (durable 202 webhook receiver), and `CloudEventsFormat` (CloudEvents 1.0 JSON batch format).
 - **`tidemark-studio`:** zero-dependency embeddable Ops UI and JSON API (`TidemarkStudio`), mountable via `StudioEndpoints.routes(...)`.
-- **`tidemark-spring-boot-starter`:** Spring Boot DevTools integration (fast restart timings, optional dead-letter auto-retry on restart, loopback-only local Studio UI, and opt-in loopback-only local Debug MCP).
+- **`tidemark-spring-boot-starter`:** Spring Boot DevTools integration (fast restart timings, optional dead-letter auto-retry on restart, and loopback-only local Studio UI).
 
 The first version. It began as the feed modules of Varde, and differs from Varde 0.3.0 in this:
 
