@@ -1,1 +1,2 @@
-UPDATE tidemark.feed_dead_letter d SET error = :error::text, failed_at = :now WHERE d.id = :id::bigint
+UPDATE tidemark.feed_issue d SET error = :error::text, created_at = :now
+WHERE d.id = :id::bigint AND d.kind IS NOT DISTINCT FROM 'dead_letter'

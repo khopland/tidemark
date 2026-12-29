@@ -67,7 +67,7 @@ final class FeedStatementPlanTest {
         String schema = "tidemark";
         try (Connection conn = tester.dataSource().getConnection(); Statement st = conn.createStatement()) {
             FeedStore store = new FeedStore(new Db(only(conn), schema, () -> Duration.ZERO));
-            for (String table : List.of("feed", "feed_seen_key", "feed_event", "feed_dead_letter")) {
+            for (String table : List.of("feed", "feed_seen_key", "feed_event", "feed_issue")) {
                 st.execute("ALTER TABLE " + schema + "." + table + " SET (autovacuum_enabled = false)");
             }
             st.execute("ANALYZE");
@@ -80,8 +80,8 @@ final class FeedStatementPlanTest {
                 + " FROM unnest(ARRAY[" + row.id() + ", " + (row.id() + 1) + "]) s, generate_series(1, " + ALL + ") i");
             st.execute("INSERT INTO " + schema + ".feed_event (log, position, event_id, appended_at, published_at, content_type, payload)"
                 + " SELECT " + log + ", i, gen_random_uuid(), now(), now() - interval '1 second' * (" + ALL + " - i), 'text', convert_to(repeat('x', 300), 'UTF8') FROM generate_series(1, " + ALL + ") i");
-            st.execute("INSERT INTO " + schema + ".feed_dead_letter (feed_name, partition_name, before_cursor, cursor_value, error, failed_at)"
-                + " SELECT '" + FEED + "', 'p1', i, i + 1, 'boom', now() FROM generate_series(1, " + ALL + ") i");
+            st.execute("INSERT INTO " + schema + ".feed_issue (kind, feed_name, partition_name, before_cursor, cursor_value, error, created_at)"
+                + " SELECT 'dead_letter', '" + FEED + "', 'p1', i, i + 1, 'boom', now() FROM generate_series(1, " + ALL + ") i");
             st.execute("UPDATE " + schema + ".feed SET last_position = " + ALL + ", last_published_at = now() WHERE id = " + log);
             store.append(null, log, "text", Map.of("type", "paid"), IntStream.range(0, PAGE).mapToObj(i -> "k" + i).toList(),
                 IntStream.range(0, PAGE).mapToObj(_ -> new byte[1]).toList());
@@ -134,6 +134,10 @@ final class FeedStatementPlanTest {
         hot.put("read a dead letter", new Hot(20, _ -> assertThat(store.deadLetters(FEED, null, 50L, 1)).hasSize(1)));
         hot.put("take a dead letter", new Hot(20, conn -> assertThat(store.takeDeadLetter(conn, FEED, 50)).isTrue()));
         hot.put("delete old dead letters", new Hot(20, _ -> store.pruneDeadLetters()));
+        hot.put("take rate limit", new Hot(20, _ -> store.takeRateLimit(FEED, new FeedSpec.RateLimit(100, Duration.ofSeconds(1)))));
+        hot.put("check parked keys", new Hot(20, _ -> store.activeParkedKeys(FEED, "p1", keys)));
+        hot.put("read due parked keys", new Hot(20, _ -> store.dueParkedKeys(FEED, "p1", PAGE)));
+        hot.put("list shadow diffs", new Hot(20, _ -> store.shadowDiffs(FEED, PAGE)));
         hot.put("wake a feed", new Hot(300, _ -> store.wake(List.of(FEED), null)));
         hot.put("give a partition back", new Hot(20, _ -> store.end(row, claimed.lease(), new TurnEnd.Release(Duration.ofSeconds(1), true))));
         return hot;
@@ -166,7 +170,7 @@ final class FeedStatementPlanTest {
         try (ResultSet rs = st.executeQuery("SELECT sum(t.seq_scan), sum(t.seq_tup_read) + (SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = ANY (array_agg(t.relid))),"
                 + " sum(io.heap_blks_read + io.heap_blks_hit + io.idx_blks_read + io.idx_blks_hit)"
                 + " FROM pg_stat_user_tables t JOIN pg_statio_user_tables io USING (relid)"
-                + " WHERE t.schemaname = '" + schema + "' AND t.relname IN ('feed', 'feed_seen_key', 'feed_event', 'feed_dead_letter')")) {
+                + " WHERE t.schemaname = '" + schema + "' AND t.relname IN ('feed', 'feed_seen_key', 'feed_event', 'feed_issue')")) {
             assertThat(rs.next()).isTrue();
             return new Cost(rs.getLong(1), rs.getLong(2), rs.getLong(3));
         }

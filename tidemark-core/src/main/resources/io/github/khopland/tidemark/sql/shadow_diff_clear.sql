@@ -1,2 +1,2 @@
-DELETE FROM tidemark.feed_shadow_diff
-WHERE shadow_feed = :shadow::text
+DELETE FROM tidemark.feed_issue
+WHERE kind = 'shadow_diff' AND feed_name = :shadow::text
