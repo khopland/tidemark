@@ -21,7 +21,7 @@ import org.slf4j.LoggerFactory;
  * @param <E> entry type
  * @param <C> cursor type of every partition
  */
-public final class PartitionedSource<E, C> implements ReverseCursorSource<E, C>, Bounded<E, C>, TimeSeekable<C>, Lag<C> {
+public final class PartitionedSource<E, C> implements ReverseCursorSource<E, C>, Bounded<E, C>, TimeSeekable<C>, Lag<C>, Splittable<C> {
 
     private static final Logger log = LoggerFactory.getLogger(PartitionedSource.class);
 
@@ -189,6 +189,17 @@ public final class PartitionedSource<E, C> implements ReverseCursorSource<E, C>,
     public int compare(String partition, C left, C right) {
         Child<E, C> child = active(partition);
         return ((Bounded<E, C>) child.source).compare(child.partition, left, right);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public List<Range<C>> split(String partition, C from, C to, int chunks) throws Exception {
+        Child<E, C> child = enter(partition);
+        try {
+            return ((Splittable<C>) child.source).split(child.partition, from, to, chunks);
+        } finally {
+            child.leave();
+        }
     }
 
     private synchronized Child<E, C> active(String partition) {

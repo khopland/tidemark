@@ -302,6 +302,30 @@ public final class FeedClient<E> {
         return id;
     }
 
+    /**
+     * Splits {@code (from, to]} into up to {@code chunks} contiguous, non-overlapping parallel replay
+     * tasks distributed across all nodes in the cluster. Requires the source to support
+     * {@link io.github.khopland.tidemark.source.Splittable} when {@code chunks > 1}.
+     *
+     * @return the created replay chunk ids, in cursor order
+     */
+    public List<String> replayParallel(Position from, Position to, int chunks) {
+        if (chunks < 1) {
+            throw new IllegalArgumentException("chunks must be >= 1, not " + chunks);
+        }
+        if (chunks == 1) {
+            return List.of(replay(from, to));
+        }
+        String baseId = UUID.randomUUID().toString();
+        String of = one();
+        List<FeedStore.Start> starts = feed.splitReplay(baseId, of, locate(of, from), locate(of, to), chunks);
+        store.createReplays(starts);
+        feeds.dispatcher().signal();
+        return starts.stream()
+            .map(s -> s.partition().substring(Feeds.REPLAY_LANE_PREFIX.length()))
+            .toList();
+    }
+
     /** Stops a replay. False if there is none of that id, or it has ended. */
     public boolean cancelReplay(String replayId) {
         return store.complete(feed.name(), Feeds.REPLAY_LANE_PREFIX + Objects.requireNonNull(replayId, "replayId"),

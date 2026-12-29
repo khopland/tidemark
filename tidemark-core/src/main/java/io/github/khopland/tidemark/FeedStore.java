@@ -153,9 +153,21 @@ final class FeedStore {
 
     /** Creates a replay, which is due at once. */
     void createReplay(Start replay) {
-        update("create a replay of " + replay.feed(), put(CREATE, List.of(replay)), note(replay.feed(), replay.replayOf(), "REPLAY_START",
-            replay.partition().substring(Feeds.REPLAY_LANE_PREFIX.length())
-                + " [" + replay.cursor() + " .. " + replay.upper() + "]"));
+        createReplays(List.of(replay));
+    }
+
+    /** Creates one or more parallel replay chunks atomically, all due at once. */
+    void createReplays(List<Start> replays) {
+        if (replays.isEmpty()) {
+            return;
+        }
+        Start first = replays.getFirst();
+        Start last = replays.getLast();
+        String label = replays.size() == 1
+            ? first.partition().substring(Feeds.REPLAY_LANE_PREFIX.length())
+            : replays.size() + " chunks";
+        update("create replay of " + first.feed(), put(CREATE, replays),
+            note(first.feed(), first.replayOf(), "REPLAY_START", label + " [" + first.cursor() + " .. " + last.upper() + "]"));
     }
 
     /** Of each feed its own row first, then its partitions and replays. */

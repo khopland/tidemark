@@ -18,11 +18,12 @@ final class MappedSources {
         CursorSource<E, C> source,
         Function<? super E, ? extends T> mapper,
         @Nullable Function<? super T, ? extends C> cursorOf
-    ) implements ReverseCursorSource<T, C>, Bounded<T, C>, TimeSeekable<C>, Lag<C> {
+    ) implements ReverseCursorSource<T, C>, Bounded<T, C>, TimeSeekable<C>, Lag<C>, Splittable<C> {
 
         @Override
         public boolean supports(Class<?> capability) {
-            return source.supports(capability) && (capability != Bounded.class || cursorOf != null);
+            return source.supports(capability)
+                && ((capability != Bounded.class && capability != Splittable.class) || cursorOf != null);
         }
 
         @Override
@@ -87,6 +88,11 @@ final class MappedSources {
         @Override
         public C after(String partition, T entry) {
             return Objects.requireNonNull(cursorOf, "cursorOf").apply(entry);
+        }
+
+        @Override
+        public List<Range<C>> split(String partition, C from, C to, int chunks) throws Exception {
+            return ((Splittable<C>) source).split(partition, from, to, chunks);
         }
 
         @Override

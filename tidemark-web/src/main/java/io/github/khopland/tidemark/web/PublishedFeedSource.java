@@ -10,6 +10,7 @@ import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.Lag;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.source.ReverseCursorSource;
+import io.github.khopland.tidemark.source.Splittable;
 import io.github.khopland.tidemark.source.TimeSeekable;
 import io.github.khopland.tidemark.web.SequenceJsonFormat.Document;
 
@@ -24,7 +25,7 @@ import tools.jackson.databind.json.JsonMapper;
  * @param <E> event type
  */
 public final class PublishedFeedSource<E> implements ReverseCursorSource<PublishedEntry<E>, Long>, Bounded<PublishedEntry<E>, Long>,
-    TimeSeekable<Long>, Lag<Long> {
+    TimeSeekable<Long>, Lag<Long>, Splittable<Long> {
 
     /** A published feed refuses to give more events at once. */
     private static final int MOST = 1_000;
@@ -94,6 +95,11 @@ public final class PublishedFeedSource<E> implements ReverseCursorSource<Publish
     @Override
     public Long after(String partition, PublishedEntry<E> entry) {
         return entry.position();
+    }
+
+    @Override
+    public List<Range<Long>> split(String partition, Long from, Long to, int chunks) {
+        return Splittable.splitLong(from, to, chunks);
     }
 
     @Override
