@@ -18,6 +18,7 @@ import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.Lag;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.source.ReverseCursorSource;
+import io.github.khopland.tidemark.source.Splittable;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -48,7 +49,7 @@ import org.slf4j.LoggerFactory;
  * }</pre>
  */
 public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, Long>, Bounded<JdbcRow<E>, Long>,
-    Lag<Long> {
+    Lag<Long>, Splittable<Long> {
 
     @FunctionalInterface
     public interface RowMapper<E> {
@@ -316,6 +317,37 @@ public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, 
     @Override
     public Long after(String partition, JdbcRow<E> entry) {
         return entry.cursor();
+    }
+
+    @Override
+    public List<Range<Long>> split(String partition, Long from, Long to, int chunks) throws Exception {
+        if (to <= from || chunks <= 1) {
+            return List.of(new Range<>(from, to));
+        }
+        long effectiveFrom = from;
+        if (from == Long.MIN_VALUE) {
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(
+                     "SELECT min(" + column + ") FROM " + table + (!filter.isEmpty() ? " WHERE " + filter : ""));
+                 ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    long min = rs.getLong(1);
+                    if (!rs.wasNull() && min > Long.MIN_VALUE && min <= to) {
+                        effectiveFrom = min - 1L;
+                    }
+                }
+            }
+        }
+        List<Range<Long>> split = Splittable.splitLong(effectiveFrom, to, chunks);
+        if (effectiveFrom == from || split.isEmpty()) {
+            return split;
+        }
+        List<Range<Long>> adjusted = new ArrayList<>(split.size());
+        adjusted.add(new Range<>(from, split.getFirst().to()));
+        for (int i = 1; i < split.size(); i++) {
+            adjusted.add(split.get(i));
+        }
+        return List.copyOf(adjusted);
     }
 
     /**
