@@ -8,6 +8,7 @@ import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.Lag;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.source.ReverseCursorSource;
+import io.github.khopland.tidemark.source.Splittable;
 import io.github.khopland.tidemark.source.TimeSeekable;
 
 import org.jspecify.annotations.Nullable;
@@ -17,7 +18,7 @@ import org.jspecify.annotations.Nullable;
  * the last event read.
  */
 record FeedLogSource<E>(FeedLogs.Log<E> log, @Nullable FeedSink<E> sink)
-    implements ReverseCursorSource<FeedEvent<E>, Long>, Bounded<FeedEvent<E>, Long>, TimeSeekable<Long>, Lag<Long> {
+    implements ReverseCursorSource<FeedEvent<E>, Long>, Bounded<FeedEvent<E>, Long>, TimeSeekable<Long>, Lag<Long>, Splittable<Long> {
 
     @Override
     public String description() {
@@ -90,6 +91,11 @@ record FeedLogSource<E>(FeedLogs.Log<E> log, @Nullable FeedSink<E> sink)
     @Override
     public Long after(String partition, FeedEvent<E> entry) {
         return entry.position();
+    }
+
+    @Override
+    public List<Range<Long>> split(String partition, Long from, Long to, int chunks) {
+        return Splittable.splitLong(from, to, chunks);
     }
 
     @Override

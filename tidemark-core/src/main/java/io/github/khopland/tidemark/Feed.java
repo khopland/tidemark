@@ -28,6 +28,7 @@ import io.github.khopland.tidemark.source.LiveSource;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.source.ReverseCursorSource;
 import io.github.khopland.tidemark.source.SeeksToLatest;
+import io.github.khopland.tidemark.source.Splittable;
 import io.github.khopland.tidemark.source.TimeSeekable;
 
 import org.jspecify.annotations.Nullable;
@@ -554,6 +555,56 @@ public final class Feed<E> {
                 + locate(partition, Position.BEGINNING));
         }
         return new FeedStore.Start(name, Feeds.REPLAY_LANE_PREFIX + id, from, from, to, false, partition, null);
+    }
+
+    /** Splits a replay range into up to {@code chunks} parallel replay rows via {@link Splittable}. */
+    <C> List<FeedStore.Start> splitReplay(String baseId, String partition, String from, String to, int chunks) {
+        if (chunks < 1) {
+            throw new IllegalArgumentException("chunks must be >= 1, not " + chunks);
+        }
+        Bounded<E, C> order = source(Bounded.class);
+        Splittable<C> splittable = source(Splittable.class);
+        CursorCodec<C> codec = this.<C>cursorSource().cursors();
+        C fromCursor = codec.decode(from);
+        C toCursor = codec.decode(to);
+        if (order.compare(partition, fromCursor, toCursor) > 0) {
+            throw new IllegalArgumentException("A replay can't go from " + from + " back to " + to);
+        }
+        if (isRelay() && order.compare(partition, fromCursor, codec.decode(locate(partition, Position.BEGINNING))) < 0) {
+            throw new IllegalArgumentException("Events after " + from + " were deleted by the published feed's retention; the oldest cursor left is "
+                + locate(partition, Position.BEGINNING));
+        }
+        List<Splittable.Range<C>> ranges;
+        try {
+            ranges = splittable.split(partition, fromCursor, toCursor, chunks);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new FeedException("Failed to split replay for " + name + "/" + partition, Failures.asException(t));
+        }
+        if (ranges.isEmpty()) {
+            throw new IllegalStateException("Splittable.split returned no ranges for " + name + "/" + partition);
+        }
+        List<FeedStore.Start> starts = new ArrayList<>(ranges.size());
+        C expectedFrom = fromCursor;
+        for (int i = 0; i < ranges.size(); i++) {
+            Splittable.Range<C> r = ranges.get(i);
+            if (order.compare(partition, r.from(), expectedFrom) != 0) {
+                throw new IllegalStateException("Non-contiguous split range at index " + i + " for " + name + "/" + partition);
+            }
+            if (order.compare(partition, r.from(), r.to()) > 0) {
+                throw new IllegalStateException("Inverted split range at index " + i + " for " + name + "/" + partition);
+            }
+            String chunkId = ranges.size() == 1 ? baseId : baseId + "/" + (i + 1);
+            String lo = encode(codec, r.from());
+            String hi = encode(codec, r.to());
+            starts.add(new FeedStore.Start(name, Feeds.REPLAY_LANE_PREFIX + chunkId, lo, lo, hi, false, partition, null));
+            expectedFrom = r.to();
+        }
+        if (order.compare(partition, expectedFrom, toCursor) != 0) {
+            throw new IllegalStateException("Split ranges did not reach upper bound " + to + " for " + name + "/" + partition);
+        }
+        return List.copyOf(starts);
     }
 
     <C> PeekPage<E> peek(String partition, String cursor, int max, boolean backward) {

@@ -5,6 +5,7 @@ import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.Lag;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.source.ReverseCursorSource;
+import io.github.khopland.tidemark.source.Splittable;
 import io.github.khopland.tidemark.source.TimeSeekable;
 import java.time.Duration;
 import java.time.Instant;
@@ -67,7 +68,7 @@ import org.slf4j.LoggerFactory;
  * @param <V> the records' values
  */
 public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerRecord<K, V>, Long>, Bounded<ConsumerRecord<K, V>, Long>,
-    TimeSeekable<Long>, Lag<Long> {
+    TimeSeekable<Long>, Lag<Long>, Splittable<Long> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KafkaSource.class);
     private static final Duration POLL_STEP = Duration.ofMillis(50);
@@ -237,6 +238,11 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
     @Override
     public Long after(String partition, ConsumerRecord<K, V> entry) {
         return entry.offset() + 1;
+    }
+
+    @Override
+    public List<Range<Long>> split(String partition, Long from, Long to, int chunks) {
+        return Splittable.splitLong(from, to, chunks);
     }
 
     /**
