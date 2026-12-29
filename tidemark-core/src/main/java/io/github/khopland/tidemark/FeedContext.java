@@ -1,9 +1,14 @@
 package io.github.khopland.tidemark;
 
+import java.io.IOException;
+import java.io.Reader;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -16,6 +21,12 @@ import org.jspecify.annotations.Nullable;
  * the feed's cursor advance (or before broker acknowledgement for {@link io.github.khopland.tidemark.source.AckSource} feeds).
  */
 public final class FeedContext {
+
+    /** Encodes one item into a {@link CopyRow} for {@link #copyIn}. */
+    @FunctionalInterface
+    public interface CopyRowWriter<T> {
+        void write(CopyRow row, T item) throws Exception;
+    }
 
     /** Binds one item to a {@link PreparedStatement} in {@link #batchUpdate}. */
     @FunctionalInterface
@@ -87,20 +98,80 @@ public final class FeedContext {
      * Executes a batched parameterized {@code INSERT}, {@code UPDATE}, or {@code DELETE} for all
      * {@code items} in a single JDBC batch round-trip inside the page's transaction.
      */
-    public <T> int[] batchUpdate(String sql, java.util.Collection<T> items, StatementBinder<T> binder) throws SQLException {
+    public <T> int[] batchUpdate(String sql, Collection<T> items, StatementBinder<T> binder) throws SQLException {
+        return batchUpdate(sql, items, Integer.MAX_VALUE, binder);
+    }
+
+    /**
+     * Executes a chunked batched parameterized {@code INSERT}, {@code UPDATE}, or {@code DELETE} for
+     * {@code items}, flushing every {@code batchSize} rows inside the page's transaction.
+     */
+    public <T> int[] batchUpdate(String sql, Collection<T> items, int batchSize, StatementBinder<T> binder) throws SQLException {
         Objects.requireNonNull(sql, "sql");
         Objects.requireNonNull(items, "items");
         Objects.requireNonNull(binder, "binder");
+        if (batchSize < 1) {
+            throw new IllegalArgumentException("batchSize must be >= 1, not " + batchSize);
+        }
         if (items.isEmpty()) {
             return new int[0];
         }
+        int[] total = new int[items.size()];
+        int offset = 0;
+        int queued = 0;
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             for (T item : items) {
                 binder.bind(ps, item);
                 ps.addBatch();
+                if (++queued == batchSize) {
+                    int[] chunk = ps.executeBatch();
+                    System.arraycopy(chunk, 0, total, offset, chunk.length);
+                    offset += chunk.length;
+                    queued = 0;
+                }
             }
-            return ps.executeBatch();
+            if (queued > 0) {
+                int[] chunk = ps.executeBatch();
+                System.arraycopy(chunk, 0, total, offset, chunk.length);
+            }
         }
+        return total;
+    }
+
+    /**
+     * Streams {@code items} directly into {@code table} using PostgreSQL {@code COPY ... FROM STDIN}
+     * inside the page's transaction. Commits or rolls back atomically with the feed cursor.
+     *
+     * @param table   target table name (unqualified or {@code schema.table})
+     * @param columns ordered target column names matching what {@code writer} emits
+     * @param items   items to stream
+     * @param writer  encodes each item into a {@link CopyRow}
+     * @return number of rows copied
+     */
+    public <T> long copyIn(String table, List<String> columns, Collection<T> items, CopyRowWriter<T> writer) throws Exception {
+        Objects.requireNonNull(table, "table");
+        Objects.requireNonNull(columns, "columns");
+        Objects.requireNonNull(items, "items");
+        Objects.requireNonNull(writer, "writer");
+        if (columns.isEmpty()) {
+            throw new IllegalArgumentException("columns must not be empty");
+        }
+        if (items.isEmpty()) {
+            return 0L;
+        }
+        return PgCopy.copyIn(connection(), table, columns, items, writer);
+    }
+
+    /**
+     * Streams raw data from {@code reader} using a custom PostgreSQL {@code COPY ... FROM STDIN}
+     * statement inside the page's transaction.
+     *
+     * @return number of rows copied
+     */
+    public long copyInRaw(String copySql, Reader reader) throws SQLException, IOException {
+        Objects.requireNonNull(copySql, "copySql");
+        Objects.requireNonNull(reader, "reader");
+        return PgCopy.copyInRaw(connection(), copySql, reader);
     }
 
     /**
@@ -126,7 +197,7 @@ public final class FeedContext {
         if (logs == null) {
             throw new IllegalStateException("Published feeds are not available in this context");
         }
-        logs.append(connection(), null, target, Map.of(), java.util.Collections.singletonList(key), java.util.List.of(event));
+        logs.append(connection(), null, target, Map.of(), Collections.singletonList(key), List.of(event));
     }
 
     /**
