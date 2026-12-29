@@ -51,11 +51,24 @@ final class FeedLogs {
     /** A published feed: its codec, and its row of {@code tidemark.feed}, both from when the feeds start. */
     final class Log<E> {
         final FeedPublication<E> publication;
+        private final Set<String> consumers = ConcurrentHashMap.newKeySet();
         private volatile @Nullable EventCodec<E> codec;
         private volatile long id;
 
         Log(FeedPublication<E> publication) {
             this.publication = publication;
+        }
+
+        void addConsumer(String feedName) {
+            consumers.add(feedName);
+        }
+
+        Set<String> consumers() {
+            return consumers;
+        }
+
+        boolean hasReaders() {
+            return !publication.sinks().isEmpty() || !consumers.isEmpty();
         }
 
         @SuppressWarnings("unchecked") // the codec of E
@@ -149,6 +162,17 @@ final class FeedLogs {
         }
         publishers.add(feed);
         return publisher;
+    }
+
+    Log<?> requireLog(Class<?> feed, String consumerFeed) {
+        String name = FeedPublication.resolveName(feed);
+        Log<?> published = logs.get(name);
+        if (published == null) {
+            throw new IllegalArgumentException("Feed '" + consumerFeed + "' consumes published feed '" + name
+                + "', which isn't published by this application: add a FeedPublication of " + feed.getSimpleName()
+                + " (published: " + new TreeSet<>(logs.keySet()) + ")");
+        }
+        return published;
     }
 
     private Log<?> published(Class<?> feed) {
@@ -251,7 +275,7 @@ final class FeedLogs {
      * appends of the next moments get one poll. Best effort: a sink that isn't woken, or is too early, polls on its interval.
      */
     private void wake(Log<?> appended, boolean committed) {
-        if (appended.publication.sinks().isEmpty()) {
+        if (!appended.hasReaders()) {
             return;
         }
         appendedTo.add(appended);
@@ -262,13 +286,14 @@ final class FeedLogs {
                         Thread.sleep(WAKE_DELAY);
                     }
                     while (!appendedTo.isEmpty()) {
-                        List<String> sinks = new ArrayList<>();
+                        List<String> readers = new ArrayList<>();
                         for (Log<?> woken : List.copyOf(appendedTo)) {
                             appendedTo.remove(woken);
                             woken.publication.sinks().keySet().forEach(
-                                sink -> sinks.add(FeedPublication.relayName(woken.publication.name(), sink)));
+                                sink -> readers.add(FeedPublication.relayName(woken.publication.name(), sink)));
+                            readers.addAll(woken.consumers());
                         }
-                        started().wake().accept(sinks);
+                        started().wake().accept(readers);
                         Thread.sleep(WAKE_DELAY);
                     }
                 } catch (InterruptedException | RuntimeException e) {
@@ -386,11 +411,14 @@ final class FeedLogs {
     // Retention
     // -------------------------------------------------------------------------
 
-    /** The last position that every sink has sent, but for those that were ended. One that has not begun has sent nothing. */
-    private long sent(FeedPublication<?> publication) {
-        List<String> sinks = publication.sinks().keySet().stream().map(sink -> FeedPublication.relayName(publication.name(), sink)).toList();
-        List<FeedRow> rows = started().store().rows(sinks).stream().filter(FeedRow::isPartition).toList();
-        return sinks.isEmpty() || rows.size() < sinks.size() ? 0 : rows.stream().filter(row -> row.completedAt() == null)
+    /** The last position that every sink and local consumer has read, except completed ones. */
+    private long sent(Log<?> log) {
+        FeedPublication<?> publication = log.publication;
+        List<String> readers = new ArrayList<>(publication.sinks().size() + log.consumers().size());
+        publication.sinks().keySet().forEach(sink -> readers.add(FeedPublication.relayName(publication.name(), sink)));
+        readers.addAll(log.consumers());
+        List<FeedRow> rows = started().store().rows(readers).stream().filter(FeedRow::isPartition).toList();
+        return readers.isEmpty() || rows.size() < readers.size() ? 0 : rows.stream().filter(row -> row.completedAt() == null)
             .mapToLong(row -> row.cursor() != null ? Long.parseLong(row.cursor()) : 0).min().orElse(Long.MAX_VALUE);
     }
 
@@ -399,7 +427,7 @@ final class FeedLogs {
         for (Log<?> log : logs.values()) {
             try {
                 log.events(0, 0, 0, false, FeedStore.NUMBER_ALL); // so that a feed nobody reads grows old too
-                long upto = log.publication.keepUntilSent() ? sent(log.publication) : Long.MAX_VALUE;
+                long upto = log.publication.keepUntilSent() ? sent(log) : Long.MAX_VALUE;
                 long deleted = FeedStore.BATCH;
                 for (int i = 0; i < MAX_DELETE_BATCHES && deleted == FeedStore.BATCH && !Thread.currentThread().isInterrupted(); i++) {
                     deleted = started().store().trimEvents(log.id, upto, log.publication.retention());

@@ -31,8 +31,9 @@ final class RelayHandler<E> {
 
     /** Sends a non-transactional sink's events before the commit transaction opens. */
     void sendExternal(List<FeedEvent<E>> events) throws Exception {
-        if (!isTransactional()) {
-            source.sink().send(events);
+        FeedSink<E> sink = source.sink();
+        if (sink != null && !(sink instanceof TransactionalSink<?>)) {
+            sink.send(events);
         }
     }
 

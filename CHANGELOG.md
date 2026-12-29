@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Tidemark 2.0 Architecture
+- **Local Multi-Consumer Postgres Topics (`fromPublished(...)`):** `FeedSpec.named("...").fromPublished(OrderEvents.class)` consumes a `PublishedFeed` directly from `tidemark.feed_event` with independent cursors, `StartAt.OLDEST`/`LATEST`, `keepUntilSent` protection, automatic Studio DAG lineage, and instant wakeups.
+- **Production-Grade `tidemark-cdc`:** Added consistent initial table snapshots (`withSnapshot(...)` + `CdcCursor` + `ChangeEvent.Snapshot`), zero-table WAL heartbeats (`heartbeatInterval` via `pg_logical_emit_message`), and typed multi-table routing (`CdcRouter`).
+- **Automated Shadow Dry-Run Engine (`shadowOf(...)`):** `FeedSpec.shadowOf(baseline, comparator)` + `dryRunRollback(true)` runs handler SQL inside a savepoint, rolls back application writes while advancing the shadow cursor, records divergences automatically in `feed_shadow_diff`, and exposes confidence score + 1-click Promote in `TidemarkStudio`.
 - **Declarative Pipeline API (`FeedSpec`, `FeedDefinition`, `Entry<E>`, sealed `Outcome`):** replaces `FeedHandler<E>` with an immutable pipeline DSL supporting `filter`, `dedupBy`, `coalesceBy`, `keyBy` + `parallelLanes`, `mapAsync` (virtual-thread async enrichment outside DB transactions), `clusterRateLimit`, `classifyErrors`, and explicit `Outcome` (`Ok`, `Skip`, `RetryAfter`, `DeadLetter`, `Pause`).
 - **Convenient SQL helpers on `FeedContext`:** `ctx.update(sql, args...)` and `ctx.execute(sql, args...)`.
 - **`TransactionalSink<E>`:** allows local Postgres sinks (such as Varde or DB projections) to commit atomically inside the sink's cursor-advance transaction.

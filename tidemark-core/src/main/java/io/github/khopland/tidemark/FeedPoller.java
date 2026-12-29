@@ -493,16 +493,42 @@ final class FeedPoller {
             feed.sendIfExternalRelay(enriched);
             List<Entry<E>> unseen = unseen(tx, enriched, keepKeys);
             if (!unseen.isEmpty()) {
+                if (feed.isShadow()) {
+                    recordShadowComparisons(unseen);
+                }
+                FeedTx.@Nullable Mark dryRunMark = feed.isDryRunRollback() ? tx.mark() : null;
                 Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts));
                 switch (outcome) {
                     case Outcome.Ok _ -> {
                         tx.flush();
+                        if (dryRunMark != null) {
+                            tx.undo(dryRunMark);
+                        }
                         ingested += unseen.size();
                     }
-                    case Outcome.Skip _ -> tx.flush();
+                    case Outcome.Skip _ -> {
+                        tx.flush();
+                        if (dryRunMark != null) {
+                            tx.undo(dryRunMark);
+                        }
+                    }
                     case Outcome.RetryAfter r -> throw new RetryOutcomeException(r.delay(), r.reason());
                     case Outcome.DeadLetter d -> throw new DeadLetterOutcomeException(d.reason(), d.cause());
                     case Outcome.Pause p -> throw new PauseOutcomeException(p.reason());
+                }
+            }
+        }
+
+        private void recordShadowComparisons(List<Entry<E>> entries) throws Exception {
+            String baseline = feed.shadowBaseline();
+            if (baseline == null) {
+                return;
+            }
+            for (Entry<E> entry : entries) {
+                ShadowComparator.Mismatch mismatch = feed.compareShadow(entry);
+                if (mismatch != null) {
+                    store.putShadowDiff(feed.name(), baseline, row.reads(), entry.cursor(),
+                        mismatch.baselineHash(), mismatch.shadowHash(), mismatch.detail());
                 }
             }
         }

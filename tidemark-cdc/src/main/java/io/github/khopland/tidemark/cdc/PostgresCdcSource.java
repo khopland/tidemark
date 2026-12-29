@@ -4,10 +4,16 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
@@ -24,20 +30,36 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Native PostgreSQL logical replication ({@code pgoutput}) {@link CursorSource} that streams
- * {@link ChangeEvent}s ({@code INSERT}, {@code UPDATE}, {@code DELETE}, {@code TRUNCATE}) with
- * Postgres {@link Lsn} as the durable cursor.
+ * {@link ChangeEvent}s ({@code SNAPSHOT}, {@code INSERT}, {@code UPDATE}, {@code DELETE},
+ * {@code TRUNCATE}) with a durable {@link CdcCursor}.
  *
- * <p>Because Tidemark's {@code Dispatcher} holds a distributed lease on the feed partition, only
- * one node streams from the replication slot at a time; if that node crashes, another acquires the
- * lease and resumes from the last committed LSN.
- *
- * <p>Requires {@code wal_level = logical} on PostgreSQL and a publication (e.g.
- * {@code CREATE PUBLICATION tidemark_pub FOR TABLE shop.orders}).
+ * <p>Supports:
+ * <ul>
+ *   <li><b>Consistent initial snapshot</b> ({@link #withSnapshot(String...)}) capturing existing
+ *       rows before seamlessly transitioning to live WAL streaming at the snapshot LSN</li>
+ *   <li><b>Zero-table WAL heartbeats</b> ({@link #heartbeatInterval(Duration)}) using
+ *       {@code pg_logical_emit_message} so idle tables do not retain WAL and bloat disk</li>
+ *   <li><b>Leased slot failover</b> via Tidemark's distributed partition lease</li>
+ * </ul>
  */
-public final class PostgresCdcSource implements CursorSource<ChangeEvent, Lsn>, Bounded<ChangeEvent, Lsn> {
+public final class PostgresCdcSource implements CursorSource<ChangeEvent, CdcCursor>, Bounded<ChangeEvent, CdcCursor> {
 
     private static final Pattern IDENT = Pattern.compile("[a-z_][a-z0-9_]{0,62}");
     private static final Logger log = LoggerFactory.getLogger(PostgresCdcSource.class);
+
+    private record TableRef(String schema, String table) {
+        static TableRef parse(String qualified) {
+            Objects.requireNonNull(qualified, "table");
+            int dot = qualified.indexOf('.');
+            String schema = dot > 0 ? qualified.substring(0, dot) : "public";
+            String table = dot > 0 ? qualified.substring(dot + 1) : qualified;
+            return new TableRef(checkIdent(schema, "schema"), checkIdent(table, "table"));
+        }
+
+        String quoted() {
+            return '"' + schema + "\".\"" + table + '"';
+        }
+    }
 
     private final String jdbcUrl;
     private final String user;
@@ -46,15 +68,19 @@ public final class PostgresCdcSource implements CursorSource<ChangeEvent, Lsn>, 
     private final String publicationName;
     private final boolean autoCreateSlot;
     private final Duration batchTimeout;
+    private final List<TableRef> snapshotTables;
+    private final @Nullable Duration heartbeatInterval;
 
     private final PgOutputDecoder decoder = new PgOutputDecoder();
     private @Nullable Connection replConnection;
     private @Nullable Object replStream;
     private @Nullable Lsn streamStart;
+    private long lastHeartbeatNanos;
 
     private PostgresCdcSource(
         String jdbcUrl, String user, String password, String slotName, String publicationName,
-        boolean autoCreateSlot, Duration batchTimeout
+        boolean autoCreateSlot, Duration batchTimeout, List<TableRef> snapshotTables,
+        @Nullable Duration heartbeatInterval
     ) {
         this.jdbcUrl = Objects.requireNonNull(jdbcUrl, "jdbcUrl");
         this.user = Objects.requireNonNull(user, "user");
@@ -63,52 +89,133 @@ public final class PostgresCdcSource implements CursorSource<ChangeEvent, Lsn>, 
         this.publicationName = checkIdent(publicationName, "publicationName");
         this.autoCreateSlot = autoCreateSlot;
         this.batchTimeout = Objects.requireNonNull(batchTimeout, "batchTimeout");
+        this.snapshotTables = List.copyOf(snapshotTables);
+        this.heartbeatInterval = heartbeatInterval;
     }
 
     /** Creates a logical replication source reading from {@code slotName} and {@code publicationName}. */
     public static PostgresCdcSource of(String jdbcUrl, String user, String password, String slotName, String publicationName) {
-        return new PostgresCdcSource(jdbcUrl, user, password, slotName, publicationName, true, Duration.ofMillis(200));
+        return new PostgresCdcSource(jdbcUrl, user, password, slotName, publicationName, true,
+            Duration.ofMillis(200), List.of(), Duration.ofSeconds(30));
     }
 
     public PostgresCdcSource autoCreateSlot(boolean autoCreateSlot) {
-        return new PostgresCdcSource(jdbcUrl, user, password, slotName, publicationName, autoCreateSlot, batchTimeout);
+        return new PostgresCdcSource(jdbcUrl, user, password, slotName, publicationName, autoCreateSlot,
+            batchTimeout, snapshotTables, heartbeatInterval);
     }
 
     public PostgresCdcSource batchTimeout(Duration batchTimeout) {
         if (batchTimeout.isNegative()) {
             throw new IllegalArgumentException("batchTimeout must be >= 0, not " + batchTimeout);
         }
-        return new PostgresCdcSource(jdbcUrl, user, password, slotName, publicationName, autoCreateSlot, batchTimeout);
+        return new PostgresCdcSource(jdbcUrl, user, password, slotName, publicationName, autoCreateSlot,
+            batchTimeout, snapshotTables, heartbeatInterval);
+    }
+
+    /**
+     * Enables an initial snapshot of {@code tables} (e.g. {@code "shop.orders"}, {@code "shop.invoices"})
+     * before transitioning seamlessly to live {@code pgoutput} WAL streaming at the snapshot LSN.
+     */
+    public PostgresCdcSource withSnapshot(String... tables) {
+        List<TableRef> refs = new ArrayList<>(tables.length);
+        for (String t : Objects.requireNonNull(tables, "tables")) {
+            refs.add(TableRef.parse(t));
+        }
+        return new PostgresCdcSource(jdbcUrl, user, password, slotName, publicationName, autoCreateSlot,
+            batchTimeout, refs, heartbeatInterval);
+    }
+
+    /**
+     * Emits a lightweight {@code pg_logical_emit_message} heartbeat when idle for {@code interval}
+     * so Postgres advances the replication slot LSN and avoids WAL disk bloat (pass {@code null} to disable).
+     */
+    public PostgresCdcSource heartbeatInterval(@Nullable Duration interval) {
+        if (interval != null && !interval.isPositive()) {
+            throw new IllegalArgumentException("heartbeatInterval must be > 0, not " + interval);
+        }
+        return new PostgresCdcSource(jdbcUrl, user, password, slotName, publicationName, autoCreateSlot,
+            batchTimeout, snapshotTables, interval);
     }
 
     @Override
-    public CursorCodec<Lsn> cursors() {
-        return Lsn.CODEC;
+    public CursorCodec<CdcCursor> cursors() {
+        return CdcCursor.CODEC;
     }
 
     @Override
-    public Lsn beginning(String partition) {
-        return Lsn.ZERO;
+    public CdcCursor beginning(String partition) throws Exception {
+        if (snapshotTables.isEmpty()) {
+            return CdcCursor.beginningStream();
+        }
+        // Capture current WAL LSN as the consistent watermark before scanning snapshot tables
+        Lsn watermark = currentWalLsn();
+        return new CdcCursor.Snapshot(watermark, 0, 0L);
     }
 
     @Override
-    public Lsn after(String partition, ChangeEvent entry) {
-        return entry.lsn();
+    public CdcCursor after(String partition, ChangeEvent entry) {
+        return new CdcCursor.Streaming(entry.lsn());
     }
 
     @Override
-    public int compare(String partition, Lsn a, Lsn b) {
+    public int compare(String partition, CdcCursor a, CdcCursor b) {
         return a.compareTo(b);
     }
 
     @Override
-    public synchronized Page<ChangeEvent, Lsn> read(String partition, Lsn cursor, int max) throws Exception {
+    public synchronized Page<ChangeEvent, CdcCursor> read(String partition, CdcCursor cursor, int max) throws Exception {
+        if (cursor instanceof CdcCursor.Snapshot snap) {
+            return readSnapshotPage(snap, max);
+        }
+        return readStreamingPage(((CdcCursor.Streaming) cursor).lsn(), max);
+    }
+
+    private Page<ChangeEvent, CdcCursor> readSnapshotPage(CdcCursor.Snapshot snap, int max) throws SQLException {
+        if (snap.tableIndex() >= snapshotTables.size()) {
+            return new Page<>(List.of(), new CdcCursor.Streaming(snap.snapshotLsn()), true);
+        }
+        TableRef ref = snapshotTables.get(snap.tableIndex());
+        List<ChangeEvent> events = new ArrayList<>(Math.min(max, 128));
+        try (Connection conn = DriverManager.getConnection(jdbcUrl, user, password)) {
+            conn.setReadOnly(true);
+            conn.setAutoCommit(false);
+            conn.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            String sql = "SELECT * FROM " + ref.quoted() + " ORDER BY ctid LIMIT ? OFFSET ?";
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setInt(1, max);
+                ps.setLong(2, snap.offset());
+                try (ResultSet rs = ps.executeQuery()) {
+                    ResultSetMetaData meta = rs.getMetaData();
+                    int cols = meta.getColumnCount();
+                    while (rs.next()) {
+                        Map<String, @Nullable String> row = new LinkedHashMap<>(cols);
+                        for (int i = 1; i <= cols; i++) {
+                            row.put(meta.getColumnName(i), rs.getString(i));
+                        }
+                        events.add(new ChangeEvent.Snapshot(snap.snapshotLsn(), ref.schema(), ref.table(), row, null));
+                    }
+                }
+            }
+            conn.commit();
+        }
+        if (events.size() >= max) {
+            return new Page<>(events, new CdcCursor.Snapshot(snap.snapshotLsn(), snap.tableIndex(), snap.offset() + events.size()), true);
+        }
+        int nextTable = snap.tableIndex() + 1;
+        CdcCursor next = nextTable < snapshotTables.size()
+            ? new CdcCursor.Snapshot(snap.snapshotLsn(), nextTable, 0L)
+            : new CdcCursor.Streaming(snap.snapshotLsn());
+        return new Page<>(events, next, true);
+    }
+
+    private Page<ChangeEvent, CdcCursor> readStreamingPage(Lsn cursor, int max) throws Exception {
         ensureStream(cursor);
         Object stream = Objects.requireNonNull(replStream, "replStream");
         Method readPending = stream.getClass().getMethod("readPending");
         Method getLastReceiveLSN = stream.getClass().getMethod("getLastReceiveLSN");
-        Method setAppliedLSN = stream.getClass().getMethod("setAppliedLSN", Class.forName("org.postgresql.replication.LogSequenceNumber"));
-        Method setFlushedLSN = stream.getClass().getMethod("setFlushedLSN", Class.forName("org.postgresql.replication.LogSequenceNumber"));
+        Class<?> lsnClass = Class.forName("org.postgresql.replication.LogSequenceNumber");
+        Method setAppliedLSN = stream.getClass().getMethod("setAppliedLSN", lsnClass);
+        Method setFlushedLSN = stream.getClass().getMethod("setFlushedLSN", lsnClass);
 
         List<ChangeEvent> events = new ArrayList<>(Math.min(max, 128));
         Lsn lastLsn = cursor;
@@ -132,12 +239,41 @@ public final class PostgresCdcSource implements CursorSource<ChangeEvent, Lsn>, 
                 events.add(event);
             }
         }
+        if (events.isEmpty()) {
+            maybeEmitHeartbeat();
+        }
         if (lastLsn.compareTo(cursor) > 0) {
             Object pgLsn = toPgLsn(lastLsn);
             setAppliedLSN.invoke(stream, pgLsn);
             setFlushedLSN.invoke(stream, pgLsn);
         }
-        return new Page<>(events, lastLsn, events.size() >= max);
+        return new Page<>(events, new CdcCursor.Streaming(lastLsn), events.size() >= max);
+    }
+
+    private void maybeEmitHeartbeat() {
+        if (heartbeatInterval == null) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (lastHeartbeatNanos != 0L && now - lastHeartbeatNanos < heartbeatInterval.toNanos()) {
+            return;
+        }
+        lastHeartbeatNanos = now;
+        try (Connection conn = DriverManager.getConnection(jdbcUrl, user, password);
+             Statement st = conn.createStatement()) {
+            st.execute("SELECT pg_logical_emit_message(false, 'tidemark_hb', '" + slotName + "')");
+        } catch (SQLException e) {
+            log.debug("WAL heartbeat for slot '{}' skipped: {}", slotName, e.getMessage());
+        }
+    }
+
+    private Lsn currentWalLsn() throws SQLException {
+        try (Connection conn = DriverManager.getConnection(jdbcUrl, user, password);
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT pg_current_wal_lsn()::text")) {
+            rs.next();
+            return Lsn.parse(rs.getString(1));
+        }
     }
 
     private void ensureStream(Lsn from) throws Exception {
@@ -186,7 +322,6 @@ public final class PostgresCdcSource implements CursorSource<ChangeEvent, Lsn>, 
             logical.getClass().getMethod("make").invoke(logical);
             log.info("Created logical replication slot '{}' (pgoutput)", slotName);
         } catch (Exception e) {
-            // Slot already exists (SQLState 42710) or created concurrently
             log.debug("Create replication slot '{}' skipped: {}", slotName, e.getMessage());
         }
     }
@@ -233,7 +368,8 @@ public final class PostgresCdcSource implements CursorSource<ChangeEvent, Lsn>, 
 
     @Override
     public String description() {
-        return "PostgresCdcSource[slot=" + slotName + ", publication=" + publicationName + "]";
+        return "PostgresCdcSource[slot=" + slotName + ", publication=" + publicationName
+            + (snapshotTables.isEmpty() ? "" : ", snapshot=" + snapshotTables.size() + " tables") + "]";
     }
 
     private static String checkIdent(String name, String field) {

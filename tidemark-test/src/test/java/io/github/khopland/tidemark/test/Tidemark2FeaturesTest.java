@@ -26,7 +26,9 @@ import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.Outcome;
 import io.github.khopland.tidemark.PoisonPolicy;
 import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.ShadowComparator;
 import io.github.khopland.tidemark.ShadowDiff;
+import io.github.khopland.tidemark.StartAt;
 import io.github.khopland.tidemark.TransactionalSink;
 import io.github.khopland.tidemark.UpcasterRegistry;
 import io.github.khopland.tidemark.WakeMode;
@@ -275,5 +277,85 @@ final class Tidemark2FeaturesTest {
         writer.publisher(OrderEvents.class).append("fast", "ping");
         assertThat(delivered.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(reader.isRunning()).isTrue();
+    }
+
+    @Test
+    void localMultiConsumerTopicsReadPublishedFeedIndependentlyWithDagLineage() {
+        List<String> searchSeen = new CopyOnWriteArrayList<>();
+        List<String> liveSeen = new CopyOnWriteArrayList<>();
+
+        Feeds writer = tester.node(b -> b
+            .schema("local_topics")
+            .publish(FeedPublication.of(OrderEvents.class)));
+        writer.publisher(OrderEvents.class).append("o1", "first");
+
+        Feeds consumers = tester.node(b -> b
+            .schema("local_topics")
+            // Register consumers BEFORE publication to verify order-independent binding
+            .spec(FeedSpec.named("search-indexer")
+                .fromPublished(OrderEvents.class, StartAt.OLDEST)
+                .forEach((entry, _) -> searchSeen.add(entry.value().key() + "=" + entry.value().value())))
+            .spec(FeedSpec.named("live-analytics")
+                .fromPublished(OrderEvents.class, StartAt.LATEST)
+                .forEach((entry, _) -> liveSeen.add(entry.value().key() + "=" + entry.value().value())))
+            .publish(FeedPublication.of(OrderEvents.class)));
+
+        // search-indexer reads o1 from OLDEST; live-analytics started at LATEST so it skips o1
+        tester.read(consumers);
+        assertThat(searchSeen).containsExactly("o1=first");
+        assertThat(liveSeen).isEmpty();
+
+        writer.publisher(OrderEvents.class).append("o2", "second");
+        consumers.pollNow();
+        tester.read(consumers);
+
+        assertThat(searchSeen).containsExactly("o1=first", "o2=second");
+        assertThat(liveSeen).containsExactly("o2=second");
+
+        TidemarkStudio studio = new TidemarkStudio(consumers);
+        String overview = new String(studio.handle("GET", "/api/overview", Map.of()).body(), StandardCharsets.UTF_8);
+        assertThat(overview).contains("\"upstreams\":[\"order-events\"]");
+    }
+
+    @Test
+    void automatedShadowFeedRollsBackDryRunSqlRecordsDiffsAndPromotesViaStudio() throws Exception {
+        try (Connection c = tester.dataSource().getConnection(); Statement s = c.createStatement()) {
+            s.execute("CREATE TABLE shadow_target (val text PRIMARY KEY)");
+        }
+        MemoryFeed<String> source = MemoryFeed.<String>of().append(List.of("ok-1", "diff-2", "ok-3"));
+        Feeds node = tester.node(b -> b
+            .schema("auto_shadow")
+            .spec(FeedSpec.named("orders-v1")
+                .from(MemoryFeed.<String>of())
+                .forEach((_, _) -> {}))
+            .spec(FeedSpec.named("orders-v2")
+                .from(source)
+                .shadowOf("orders-v1", ShadowComparator.comparing(
+                    e -> e.value(),
+                    e -> e.value().equals("diff-2") ? "changed-2" : e.value()))
+                .dryRunRollback(true)
+                .forEach((entry, ctx) -> ctx.update("INSERT INTO shadow_target (val) VALUES (?)", entry.value()))));
+
+        tester.read(node);
+
+        // Dry-run rollback kept shadow_target completely untouched while shadow cursor & counter advanced
+        try (Connection c = tester.dataSource().getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT count(*) FROM shadow_target")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong(1)).isZero();
+        }
+        assertThat(node.feed("orders-v2").status().partitions().getFirst().itemsIngested()).isEqualTo(3);
+
+        List<ShadowDiff> diffs = node.shadowDiffs("orders-v2", 10);
+        assertThat(diffs).hasSize(1);
+        assertThat(diffs.getFirst().baselineHash()).isEqualTo("diff-2");
+        assertThat(diffs.getFirst().shadowHash()).isEqualTo("changed-2");
+
+        // Studio exposes shadow metadata + 1-click promote endpoint
+        TidemarkStudio studio = new TidemarkStudio(node);
+        String overview = new String(studio.handle("GET", "/api/overview", Map.of()).body(), StandardCharsets.UTF_8);
+        assertThat(overview).contains("\"shadowOf\":\"orders-v1\"").contains("\"shadowDiffs\":1");
+        assertThat(studio.handle("POST", "/api/feeds/orders-v2/promote", Map.of()).status()).isEqualTo(200);
+        assertThat(node.feed("orders-v1").status().paused()).isTrue();
     }
 }

@@ -201,7 +201,7 @@ function render() {
         <span class="name" onclick="openDrawer('${f.name}')">${f.name}</span>
         <span class="badge ${f.paused ? 'DEGRADED' : f.partitions.some(p=>p.failures>0) ? 'DOWN' : 'UP'}">${f.paused ? 'PAUSED' : f.partitions.some(p=>p.failures>0) ? 'FAILING' : 'ACTIVE'}</span>
       </div>
-      <div class="meta">Direction: ${f.direction} · DLQ: <strong>${f.deadLetters}</strong>${f.upstreams.length ? ' · Upstream: ' + f.upstreams.join(', ') : ''}</div>
+      <div class="meta">Direction: ${f.direction} · DLQ: <strong>${f.deadLetters}</strong>${f.shadowOf ? ` · <span class="badge DEGRADED">SHADOW of ${f.shadowOf} (${f.shadowDiffs} diffs)</span>` : ''}${f.upstreams.length ? ' · Upstream: ' + f.upstreams.join(', ') : ''}</div>
       <table>
         <thead><tr><th>Partition</th><th>Ingested</th><th>Lag</th><th>Failures</th></tr></thead>
         <tbody>${f.partitions.map(p => `
@@ -289,12 +289,21 @@ async function loadDrawer() {
       : `<div class="meta mono">partition=${p.partition} · from=${p.from} · next=${p.next} · more=${p.more}</div><pre>${p.entries.map((e,i)=>`[${i+1}] ${e}`).join('\n') || '(empty)'}</pre>`;
   } else if (drawerTab === 'shadow') {
     const diffs = await (await fetch(`api/feeds/${encodeURIComponent(drawerFeed)}/shadow-diffs?limit=50`)).json();
-    body.innerHTML = diffs.length ? diffs.map(d => `
+    const totalIngested = f ? f.partitions.reduce((s, p) => s + p.ingested, 0) : 0;
+    const matchPct = totalIngested > 0 ? Math.max(0, (100 * (totalIngested - diffs.length) / totalIngested)).toFixed(2) : '100.00';
+    const header = f && f.shadowOf ? `
+      <div class="card" style="margin-bottom:10px">
+        <div class="card-head">
+          <span>Confidence vs <strong>${f.shadowOf}</strong>: <strong>${matchPct}%</strong> (${diffs.length} diff(s))</span>
+          <button class="primary" onclick="act('${drawerFeed}','promote')">Promote Shadow</button>
+        </div>
+      </div>` : '';
+    body.innerHTML = header + (diffs.length ? diffs.map(d => `
       <div class="card" style="margin-bottom:8px">
         <div class="meta mono">vs ${d.baseline} · p/${d.partition} · cursor=${d.cursor ?? '—'}</div>
         <pre>baseline: ${d.baselineHash}\nshadow:   ${d.shadowHash}${d.detail ? '\ndetail:   ' + d.detail : ''}</pre>
       </div>
-    `).join('') : '<div class="sub">No shadow divergences recorded.</div>';
+    `).join('') : '<div class="sub">No shadow divergences recorded.</div>');
   } else {
     body.innerHTML = `
       <div class="card">

@@ -130,6 +130,22 @@ public final class TidemarkStudio {
                             feeds.feed(feed).seek(target);
                             yield json(200, "{\"ok\":true,\"action\":\"seek\"}");
                         }
+                        case "promote" -> {
+                            String baseline = query.get("baseline");
+                            if (baseline == null || baseline.isBlank()) {
+                                baseline = feeds.feeds().stream()
+                                    .filter(f -> f.name().equals(feed))
+                                    .map(Feed::shadowBaseline)
+                                    .filter(Objects::nonNull)
+                                    .findFirst()
+                                    .orElse(null);
+                            }
+                            if (baseline == null) {
+                                yield json(400, "{\"error\":\"Missing baseline feed for promote\"}");
+                            }
+                            feeds.promoteShadow(feed, baseline, actor);
+                            yield json(200, "{\"ok\":true,\"action\":\"promote\",\"baseline\":\"" + esc(baseline) + "\"}");
+                        }
                         case "retry-dead-letters" -> {
                             int retried = feeds.feed(feed).retryDeadLetters();
                             yield json(200, "{\"ok\":true,\"retried\":" + retried + "}");
@@ -170,8 +186,8 @@ public final class TidemarkStudio {
     private String overviewJson() {
         FeedHealth health = feeds.health();
         List<FeedStatus> statuses = feeds.isRunning() ? feeds.admin().statuses() : List.of();
-        Map<String, Set<String>> upstreams = feeds.feeds().stream()
-            .collect(java.util.stream.Collectors.toMap(Feed::name, Feed::upstreamFeeds));
+        Map<String, Feed<?>> byName = feeds.feeds().stream()
+            .collect(java.util.stream.Collectors.toMap(Feed::name, f -> f));
         StringBuilder sb = new StringBuilder(1024);
         sb.append("{\"health\":\"").append(health.status()).append('"');
         sb.append(",\"running\":").append(feeds.isRunning());
@@ -180,13 +196,18 @@ public final class TidemarkStudio {
         for (int i = 0; i < statuses.size(); i++) {
             if (i > 0) sb.append(',');
             FeedStatus s = statuses.get(i);
+            Feed<?> meta = byName.get(s.feed());
+            String shadowOf = meta != null ? meta.shadowBaseline() : null;
+            int shadowDiffCount = shadowOf != null ? feeds.shadowDiffs(s.feed(), 1_000).size() : 0;
             sb.append("{\"name\":\"").append(esc(s.feed())).append('"');
             sb.append(",\"paused\":").append(s.paused());
             sb.append(",\"direction\":\"").append(s.direction()).append('"');
             sb.append(",\"deadLetters\":").append(s.deadLetters());
+            sb.append(",\"shadowOf\":").append(shadowOf != null ? "\"" + esc(shadowOf) + "\"" : "null");
+            sb.append(",\"shadowDiffs\":").append(shadowDiffCount);
             sb.append(",\"upstreams\":[");
             int u = 0;
-            for (String up : upstreams.getOrDefault(s.feed(), Set.of())) {
+            for (String up : meta != null ? meta.upstreamFeeds() : Set.<String>of()) {
                 if (u++ > 0) sb.append(',');
                 sb.append('"').append(esc(up)).append('"');
             }
