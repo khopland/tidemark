@@ -1,6 +1,6 @@
 {
   "reflection": [
-    {"type": "io.github.khopland.tidemark.FeedHandler", "allPublicMethods": true},
+    {"type": "io.github.khopland.tidemark.FeedDefinition", "allPublicMethods": true},
     {"type": "io.github.khopland.tidemark.RelayHandler", "allPublicMethods": true},
     {"type": "io.github.khopland.tidemark.FeedStatus", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.tidemark.PartitionStatus", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},

@@ -403,6 +403,12 @@ public final class FeedSpec<E> {
             stopOnError, onReset, merged, optionConfigurers);
     }
 
+    /** Synchronous entry transformation stage executed before the handler runs. */
+    public <T> FeedSpec<T> map(Function<Entry<E>, T> mapper) {
+        Objects.requireNonNull(mapper, "mapper");
+        return mapAsync(1, mapper::apply);
+    }
+
     /** Configures {@link FeedOptions} for this feed (multiple calls compose in order). */
     public FeedSpec<E> options(Consumer<FeedOptions.Builder> configurer) {
         Objects.requireNonNull(configurer, "configurer");
@@ -411,6 +417,51 @@ public final class FeedSpec<E> {
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
             stopOnError, onReset, upstreamFeeds, next);
+    }
+
+    /** Shortcut for {@code options(o -> o.pageSize(pageSize))}. */
+    public FeedSpec<E> pageSize(int pageSize) {
+        return options(o -> o.pageSize(pageSize));
+    }
+
+    /** Shortcut for {@code options(o -> o.pollInterval(pollInterval))}. */
+    public FeedSpec<E> pollInterval(Duration pollInterval) {
+        return options(o -> o.pollInterval(pollInterval));
+    }
+
+    /** Shortcut for {@code options(o -> o.concurrency(concurrency))}. */
+    public FeedSpec<E> concurrency(int concurrency) {
+        return options(o -> o.concurrency(concurrency));
+    }
+
+    /** Shortcut for {@code options(o -> o.poisonPolicy(poisonPolicy))}. */
+    public FeedSpec<E> poisonPolicy(PoisonPolicy poisonPolicy) {
+        return options(o -> o.poisonPolicy(poisonPolicy));
+    }
+
+    /** Shortcut for {@code options(o -> o.startPaused(startPaused))}. */
+    public FeedSpec<E> startPaused(boolean startPaused) {
+        return options(o -> o.startPaused(startPaused));
+    }
+
+    /** Shortcut for {@code options(o -> o.dedupRetention(retention))}. */
+    public FeedSpec<E> dedupRetention(Duration retention) {
+        return options(o -> o.dedupRetention(retention));
+    }
+
+    /** Shortcut for {@code options(o -> o.dedupScope(scope))}. */
+    public FeedSpec<E> dedupScope(DedupScope scope) {
+        return options(o -> o.dedupScope(scope));
+    }
+
+    /** Shortcut for {@code options(o -> o.maxConsecutiveFailures(max))}. */
+    public FeedSpec<E> maxConsecutiveFailures(int max) {
+        return options(o -> o.maxConsecutiveFailures(max));
+    }
+
+    /** Shortcut for {@code options(o -> o.retryBackoff(first, max))}. */
+    public FeedSpec<E> retryBackoff(Duration first, Duration max) {
+        return options(o -> o.retryBackoff(first, max));
     }
 
     // -------------------------------------------------------------------------

@@ -2,7 +2,7 @@ package io.github.khopland.tidemark;
 
 
 /**
- * How long a feed's {@link FeedHandler#dedupKey deduplication keys} are remembered.
+ * How long a feed's {@link FeedSpec#dedupBy deduplication keys} are remembered.
  */
 public enum DedupScope {
 

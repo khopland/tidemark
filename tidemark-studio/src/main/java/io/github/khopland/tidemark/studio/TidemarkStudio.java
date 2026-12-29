@@ -10,10 +10,13 @@ import java.util.Set;
 
 import io.github.khopland.tidemark.DeadLetter;
 import io.github.khopland.tidemark.Feed;
+import io.github.khopland.tidemark.FeedClient;
 import io.github.khopland.tidemark.FeedHealth;
 import io.github.khopland.tidemark.FeedStatus;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
+import io.github.khopland.tidemark.PeekPage;
+import io.github.khopland.tidemark.Position;
 import io.github.khopland.tidemark.ShadowDiff;
 import io.github.khopland.tidemark.UnknownFeedException;
 
@@ -81,6 +84,18 @@ public final class TidemarkStudio {
                             int limit = parseInt(query.get("limit"), 100);
                             return json(200, shadowDiffsJson(feeds.shadowDiffs(feed, limit)));
                         }
+                        if ("peek".equals(sub)) {
+                            int limit = parseInt(query.get("limit"), 10);
+                            String partition = query.get("partition");
+                            String cursor = query.get("cursor");
+                            FeedClient<?> client = feeds.feed(feed);
+                            if (partition != null && !partition.isBlank()) {
+                                client = client.partition(partition);
+                            }
+                            Position pos = cursor == null || cursor.isBlank() ? Position.CURRENT : parsePosition(cursor);
+                            PeekPage<?> page = client.peek(pos, limit);
+                            return json(200, peekJson(page));
+                        }
                     }
                 }
                 return json(404, "{\"error\":\"Not found\"}");
@@ -106,11 +121,25 @@ public final class TidemarkStudio {
                             feeds.feed(feed).pollNow();
                             yield json(200, "{\"ok\":true,\"action\":\"poll\"}");
                         }
+                        case "reset" -> {
+                            feeds.feed(feed).reset();
+                            yield json(200, "{\"ok\":true,\"action\":\"reset\"}");
+                        }
+                        case "seek" -> {
+                            Position target = parsePosition(Objects.requireNonNullElse(query.get("position"), "BEGINNING"));
+                            feeds.feed(feed).seek(target);
+                            yield json(200, "{\"ok\":true,\"action\":\"seek\"}");
+                        }
                         case "retry-dead-letters" -> {
                             int retried = feeds.feed(feed).retryDeadLetters();
                             yield json(200, "{\"ok\":true,\"retried\":" + retried + "}");
                         }
                         default -> {
+                            if (action.startsWith("retry-dead-letter/")) {
+                                long id = Long.parseLong(action.substring("retry-dead-letter/".length()));
+                                boolean retried = feeds.feed(feed).retryDeadLetter(id);
+                                yield json(200, "{\"ok\":true,\"retried\":" + retried + "}");
+                            }
                             if (action.startsWith("discard-dead-letter/")) {
                                 long id = Long.parseLong(action.substring("discard-dead-letter/".length()));
                                 feeds.feed(feed).discardDeadLetter(id);
@@ -127,6 +156,15 @@ public final class TidemarkStudio {
         } catch (Exception e) {
             return json(500, "{\"error\":\"" + esc(Objects.requireNonNullElse(e.getMessage(), e.toString())) + "\"}");
         }
+    }
+
+    private static Position parsePosition(String raw) {
+        return switch (raw.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "BEGINNING" -> Position.BEGINNING;
+            case "LATEST" -> Position.LATEST;
+            case "CURRENT" -> Position.CURRENT;
+            default -> Position.cursor(raw);
+        };
     }
 
     private String overviewJson() {
@@ -168,6 +206,22 @@ public final class TidemarkStudio {
                 sb.append('}');
             }
             sb.append("]}");
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private static String peekJson(PeekPage<?> page) {
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("{\"partition\":\"").append(esc(page.partition())).append('"');
+        sb.append(",\"from\":\"").append(esc(page.cursor())).append('"');
+        sb.append(",\"next\":\"").append(esc(page.nextCursor())).append('"');
+        sb.append(",\"more\":").append(page.more());
+        sb.append(",\"entries\":[");
+        List<?> entries = page.entries();
+        for (int i = 0; i < entries.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append('"').append(esc(String.valueOf(entries.get(i)))).append('"');
         }
         sb.append("]}");
         return sb.toString();

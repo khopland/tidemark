@@ -9,7 +9,7 @@ import org.jspecify.annotations.Nullable;
  * A feed and its partitions.
  *
  * @param paused       the whole feed is paused
- * @param deduplicated the handler gives entries a {@link FeedHandler#dedupKey}
+ * @param deduplicated the feed deduplicates entries via {@link FeedSpec#dedupBy}
  * @param deadLetters  how many {@link FeedClient#deadLetters dead letters} there are
  */
 public record FeedStatus(

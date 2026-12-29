@@ -16,7 +16,7 @@ public enum PoisonPolicy {
     HALT,
 
     /**
-     * The failing entry is given to {@link FeedHandler#onDeadLetter} and passed by. A queue's delivery is also {@linkplain
+     * The failing entry is given to {@link FeedSpec#onDeadLetter} and passed by. A queue's delivery is also {@linkplain
      * io.github.khopland.tidemark.source.AckSource#reject rejected}: use this only when the broker keeps those, as a
      * RabbitMQ queue with a dead-letter exchange does, or an SQS queue with a redrive policy, read by a source told to
      * leave rejected messages to it. Counted in {@link PartitionStatus#itemsRejected()}.

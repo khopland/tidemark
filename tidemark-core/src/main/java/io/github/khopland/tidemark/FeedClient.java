@@ -111,7 +111,7 @@ public final class FeedClient<E> {
     }
 
     /**
-     * Starts over as if new: forgets the deduplication keys and the dead letters, calls {@link FeedHandler#onReset(String)}, and resumes what is
+     * Starts over as if new: forgets the deduplication keys and the dead letters, calls {@link FeedSpec#onReset}, and resumes what is
      * paused, each partition too when the whole feed is reset.
      */
     public void reset() {

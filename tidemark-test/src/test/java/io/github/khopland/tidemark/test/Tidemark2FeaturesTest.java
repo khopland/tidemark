@@ -182,11 +182,11 @@ final class Tidemark2FeaturesTest {
         Feeds node = tester.node(b -> b
             .spec(FeedSpec.named("orders-v1").from(srcA)
                 .clusterRateLimit(1, Duration.ofSeconds(10))
-                .options(o -> o.pageSize(1))
+                .pageSize(1)
                 .forEach((_, _) -> {}))
             .spec(FeedSpec.named("orders-v2").from(srcB)
                 .upstream("orders-v1")
-                .options(o -> o.startPaused(true))
+                .startPaused(true)
                 .forEach((_, _) -> {})));
 
         // Only 1 permit per 10s -> reads 1 page then releases cleanly with 0 failures
@@ -194,7 +194,7 @@ final class Tidemark2FeaturesTest {
         assertThat(node.feed("orders-v1").status().partitions().getFirst().itemsIngested()).isEqualTo(1);
         assertThat(node.feed("orders-v1").status().partitions().getFirst().failures()).isZero();
 
-        // Shadow diff + Studio API + Promote
+        // Shadow diff + Studio API (overview, peek, seek) + Promote
         node.recordShadowDiff("orders-v2", "orders-v1", "0", "1", "hashA", "hashB", "mismatch");
         List<ShadowDiff> diffs = node.shadowDiffs("orders-v2", 10);
         assertThat(diffs).hasSize(1);
@@ -204,6 +204,9 @@ final class Tidemark2FeaturesTest {
         assertThat(studio.handle("GET", "/", Map.of()).status()).isEqualTo(200);
         String overview = new String(studio.handle("GET", "/api/overview", Map.of()).body(), StandardCharsets.UTF_8);
         assertThat(overview).contains("\"orders-v1\"").contains("\"orders-v2\"");
+        String peek = new String(studio.handle("GET", "/api/feeds/orders-v1/peek", Map.of("limit", "2")).body(), StandardCharsets.UTF_8);
+        assertThat(peek).contains("\"entries\":[\"2\",\"3\"]");
+        assertThat(studio.handle("POST", "/api/feeds/orders-v1/seek", Map.of("position", "BEGINNING")).status()).isEqualTo(200);
 
         node.promoteShadow("orders-v2", "orders-v1", "tester");
         assertThat(node.feed("orders-v1").status().paused()).isTrue();

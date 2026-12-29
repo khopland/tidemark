@@ -38,7 +38,7 @@ public interface PublishedFeed<E> {
      * Appends {@code event}, in the transaction that the {@link TransactionBinding} of the feeds finds, or at once if there is
      * none. To append in a transaction of your own, use {@link #on(Connection)}.
      *
-     * <p>In a {@link FeedHandler} this throws, since the event would be repeated if the page is handled again; use
+     * <p>Inside a feed handler this throws, since the event would be repeated if the page is handled again; use
      * {@link #on(Connection)} with {@link FeedContext#connection()} there.
      *
      * @param key what the event is about, such as an order id, or null. Kafka keeps events with the same
