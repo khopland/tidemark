@@ -12,14 +12,12 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import io.github.khopland.tidemark.FeedContext;
+import io.github.khopland.tidemark.Entry;
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedHandler;
 import io.github.khopland.tidemark.FeedHistoryEntry;
-import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
 import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedSchema;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.PublishedFeed;
@@ -27,7 +25,6 @@ import io.github.khopland.tidemark.ReplayStatus;
 import io.github.khopland.tidemark.source.Bounded;
 import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.CursorSource;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.source.Page;
 
 import org.junit.jupiter.api.AfterEach;
@@ -85,7 +82,7 @@ final class FromVardeTest {
     @Test
     void positionsKeysReplaysPausesAndEventsAreKept() throws Exception {
         try (Feeds feeds = Feeds.builder(database.dataSource()).schema("varde").readInBackground(false)
-                .handler(new News())
+                .spec(news())
                 .publish(FeedPublication.of(Orders.class).to("list", sent::addAll))
                 .build()) {
             feeds.start();
@@ -167,27 +164,14 @@ final class FromVardeTest {
         }
     }
 
-    @FeedName("news")
-    private final class News implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return new Numbered();
-        }
-
-        @Override
-        public String dedupKey(String entry) {
-            return entry;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofHours(1));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            String line = ctx.replayId() == null ? entry : "replay " + ctx.replayId() + ": " + entry;
-            ctx.afterCommit(() -> read.add(line));
-        }
+    private FeedSpec<String> news() {
+        return FeedSpec.named("news")
+            .from(new Numbered())
+            .dedupBy(Entry::value)
+            .options(options -> options.pollInterval(Duration.ofHours(1)))
+            .forEach((entry, ctx) -> {
+                String line = ctx.replayId() == null ? entry.value() : "replay " + ctx.replayId() + ": " + entry.value();
+                ctx.afterCommit(() -> read.add(line));
+            });
     }
 }

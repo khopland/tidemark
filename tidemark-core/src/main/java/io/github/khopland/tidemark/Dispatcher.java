@@ -25,8 +25,10 @@ final class Dispatcher {
     /** How long a partition is read before it gives others a turn. */
     private static final Duration TURN = Duration.ofSeconds(1);
     private static final Duration NO_LIMIT = Duration.ofDays(365);
-    /** The longest a node takes to notice what other nodes changed. */
+    /** The longest a node takes to notice what other nodes changed when polling only. */
     private static final long MAX_WAIT_MILLIS = 1_000;
+    /** Idle sleep when LISTEN/NOTIFY is actively delivering cross-node wakeups. */
+    private static final long LISTEN_MAX_WAIT_MILLIS = 30_000;
     /** What is due but locked by somebody is tried again after this. */
     private static final long MIN_WAIT_MILLIS = 20;
     private static final Duration AFTER_INTERRUPT = Duration.ofSeconds(5);
@@ -36,6 +38,7 @@ final class Dispatcher {
     private final FeedStore store;
     private final FeedPoller poller;
     private final Duration lease;
+    private final @Nullable WakeListener wakeListener;
     private final Map<UUID, Lease> leases = new ConcurrentHashMap<>();
     private final Semaphore signal = new Semaphore(0);
     private final Thread taking = Thread.ofVirtual().name("tidemark-take").unstarted(this::takeWhileOpen);
@@ -44,19 +47,27 @@ final class Dispatcher {
     /** Turns that still can't give their partitions back leave them to the end of the lease. */
     private volatile boolean abandoned;
 
-    Dispatcher(Map<String, Feed<?>> feeds, FeedStore store, FeedPoller poller, Duration lease) {
+    Dispatcher(Map<String, Feed<?>> feeds, FeedStore store, FeedPoller poller, Duration lease, @Nullable WakeListener wakeListener) {
         this.feeds = feeds;
         this.store = store;
         this.poller = poller;
         this.lease = lease;
+        this.wakeListener = wakeListener;
     }
 
     /** @param background false to read only when {@link #readDue} is called */
     void start(boolean background) {
         renewing.start();
         if (background) {
+            if (wakeListener != null) {
+                wakeListener.start();
+            }
             taking.start();
         }
+    }
+
+    private long maxWaitMillis() {
+        return wakeListener != null && wakeListener.isListening() ? LISTEN_MAX_WAIT_MILLIS : MAX_WAIT_MILLIS;
     }
 
     boolean isOpen() {
@@ -71,6 +82,9 @@ final class Dispatcher {
     /** Takes nothing more, and lets what is read finish its page. What takes longer than {@code timeout} is interrupted. */
     void close(Duration timeout) {
         open = false;
+        if (wakeListener != null) {
+            wakeListener.close();
+        }
         signal();
         try {
             if (taking.isAlive()) {
@@ -136,13 +150,13 @@ final class Dispatcher {
     private long takeDue() {
         Map<String, Integer> rooms = rooms(feeds.keySet());
         if (rooms.isEmpty()) {
-            return MAX_WAIT_MILLIS; // the end of a turn is signalled
+            return maxWaitMillis(); // the end of a turn is signalled
         }
         FeedStore.Claims claims = take(rooms, TURN, new ArrayList<>());
         for (FeedStore.Claimed taken : claims.taken()) {
             rooms.merge(taken.row().feed(), -1, Integer::sum);
         }
-        long wait = MAX_WAIT_MILLIS;
+        long wait = maxWaitMillis();
         for (Map.Entry<String, Long> next : claims.next().entrySet()) {
             if (rooms.getOrDefault(next.getKey(), 0) > 0) {
                 wait = Math.min(wait, next.getValue() / 1_000 + 1);

@@ -4,11 +4,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import io.github.khopland.tidemark.FeedContext;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedDirection;
-import io.github.khopland.tidemark.FeedHandler;
 import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.FeedStatus;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
@@ -48,13 +47,13 @@ final class FeedAdvancedFeaturesTest {
 
     @RegisterExtension
     final FeedTester tester = FeedTester.of(feeds -> feeds
-        .handler(new DedupFeed(dedupSource))
-        .handler(new OnceFeed(onceSource))
-        .handler(new StopFeed(stopSource))
-        .handler(new BackFeed(backSource))
-        .handler(new BtfFeed(btfSource))
-        .handler(new PubFeed(pubSource))
-        .handler(new PausedFeed(pausedSource)));
+        .definition(new DedupFeed(dedupSource))
+        .definition(new OnceFeed(onceSource))
+        .definition(new StopFeed(stopSource))
+        .definition(new BackFeed(backSource))
+        .definition(new BtfFeed(btfSource))
+        .definition(new PubFeed(pubSource))
+        .definition(new PausedFeed(pausedSource)));
 
     private void pollFeedOnce(String feedName) {
         tester.feed(feedName).pollNow();
@@ -243,8 +242,8 @@ final class FeedAdvancedFeaturesTest {
         MemoryFeed<Entry> optOutSrc = MemoryFeed.of();
         try (Feeds f1 = tester.node(b -> b
             .defaultFeedOptions(options -> options.startPaused(true))
-            .handler(new GlobalPausedFeed(globalSrc))
-            .handler(new GlobalOptOutFeed(optOutSrc)))) {
+            .definition(new GlobalPausedFeed(globalSrc))
+            .definition(new GlobalOptOutFeed(optOutSrc)))) {
             assertThat(f1.feed("global-paused-feed").status().paused()).isTrue();
             assertThat(f1.feed("global-optout-feed").status().paused()).isFalse();
             f1.feed("global-paused-feed").resume();
@@ -252,17 +251,17 @@ final class FeedAdvancedFeaturesTest {
 
         try (Feeds f2 = tester.node(b -> b
             .defaultFeedOptions(options -> options.startPaused(true))
-            .handler(new GlobalPausedFeed(globalSrc)))) {
+            .definition(new GlobalPausedFeed(globalSrc)))) {
             assertThat(f2.feed("global-paused-feed").status().paused()).isFalse();
         }
     }
 
     // -------------------------------------------------------------------------
-    // Feed handlers
+    // Feed definitions
     // -------------------------------------------------------------------------
 
     @FeedName("dedup")
-    private final class DedupFeed implements FeedHandler<Entry> {
+    private final class DedupFeed implements FeedDefinition<Entry> {
         private final MemoryFeed<Entry> source;
 
         DedupFeed(MemoryFeed<Entry> source) {
@@ -270,29 +269,20 @@ final class FeedAdvancedFeaturesTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public String dedupKey(Entry entry) {
-            return entry.key();
-        }
-
-        @Override
-        public void onEntry(Entry entry, FeedContext ctx) {
-            String value = entry.key() + "#" + entry.seq();
-            ctx.afterCommit(() -> dedupOut.add(value));
+        public FeedSpec<Entry> spec() {
+            return FeedSpec.of(DedupFeed.class)
+                .from(source)
+                .options(o -> o.pageSize(2).pollInterval(Duration.ofSeconds(10)))
+                .dedupBy(e -> e.value().key())
+                .forEach((entry, ctx) -> {
+                    String value = entry.value().key() + "#" + entry.value().seq();
+                    ctx.afterCommit(() -> dedupOut.add(value));
+                });
         }
     }
 
     @FeedName("once")
-    private final class OnceFeed implements FeedHandler<Entry> {
+    private final class OnceFeed implements FeedDefinition<Entry> {
         private final MemoryFeed<Entry> source;
 
         OnceFeed(MemoryFeed<Entry> source) {
@@ -300,29 +290,20 @@ final class FeedAdvancedFeaturesTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.FORWARD_ONCE;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(Entry entry, FeedContext ctx) {
-            String value = entry.key() + "#" + entry.seq();
-            ctx.afterCommit(() -> onceOut.add(value));
+        public FeedSpec<Entry> spec() {
+            return FeedSpec.of(OnceFeed.class)
+                .from(source)
+                .direction(FeedDirection.FORWARD_ONCE)
+                .options(o -> o.pageSize(2).pollInterval(Duration.ofSeconds(10)))
+                .forEach((entry, ctx) -> {
+                    String value = entry.value().key() + "#" + entry.value().seq();
+                    ctx.afterCommit(() -> onceOut.add(value));
+                });
         }
     }
 
     @FeedName("stop")
-    private final class StopFeed implements FeedHandler<Entry> {
+    private final class StopFeed implements FeedDefinition<Entry> {
         private final MemoryFeed<Entry> source;
 
         StopFeed(MemoryFeed<Entry> source) {
@@ -330,29 +311,20 @@ final class FeedAdvancedFeaturesTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public boolean stopWhen(Entry entry) {
-            return entry.key().equals("STOP");
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(5).pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(Entry entry, FeedContext ctx) {
-            String value = entry.key() + "#" + entry.seq();
-            ctx.afterCommit(() -> stopOut.add(value));
+        public FeedSpec<Entry> spec() {
+            return FeedSpec.of(StopFeed.class)
+                .from(source)
+                .stopWhen(e -> e.value().key().equals("STOP"))
+                .options(o -> o.pageSize(5).pollInterval(Duration.ofSeconds(10)))
+                .forEach((entry, ctx) -> {
+                    String value = entry.value().key() + "#" + entry.value().seq();
+                    ctx.afterCommit(() -> stopOut.add(value));
+                });
         }
     }
 
     @FeedName("back")
-    private final class BackFeed implements FeedHandler<Entry> {
+    private final class BackFeed implements FeedDefinition<Entry> {
         private final MemoryFeed<Entry> source;
 
         BackFeed(MemoryFeed<Entry> source) {
@@ -360,29 +332,20 @@ final class FeedAdvancedFeaturesTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD_ONCE;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(Entry entry, FeedContext ctx) {
-            String value = entry.key() + "#" + entry.seq();
-            ctx.afterCommit(() -> backOut.add(value));
+        public FeedSpec<Entry> spec() {
+            return FeedSpec.of(BackFeed.class)
+                .from(source)
+                .direction(FeedDirection.BACKWARD_ONCE)
+                .options(o -> o.pageSize(2).pollInterval(Duration.ofSeconds(10)))
+                .forEach((entry, ctx) -> {
+                    String value = entry.value().key() + "#" + entry.value().seq();
+                    ctx.afterCommit(() -> backOut.add(value));
+                });
         }
     }
 
     @FeedName("btf")
-    private final class BtfFeed implements FeedHandler<Entry> {
+    private final class BtfFeed implements FeedDefinition<Entry> {
         private final MemoryFeed<Entry> source;
 
         BtfFeed(MemoryFeed<Entry> source) {
@@ -390,29 +353,20 @@ final class FeedAdvancedFeaturesTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD_THEN_FORWARD;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(Entry entry, FeedContext ctx) {
-            String value = entry.key() + "#" + entry.seq();
-            ctx.afterCommit(() -> btfOut.add(value));
+        public FeedSpec<Entry> spec() {
+            return FeedSpec.of(BtfFeed.class)
+                .from(source)
+                .direction(FeedDirection.BACKWARD_THEN_FORWARD)
+                .options(o -> o.pageSize(2).pollInterval(Duration.ofSeconds(10)))
+                .forEach((entry, ctx) -> {
+                    String value = entry.value().key() + "#" + entry.value().seq();
+                    ctx.afterCommit(() -> btfOut.add(value));
+                });
         }
     }
 
     @FeedName("pub")
-    private final class PubFeed implements FeedHandler<Entry> {
+    private final class PubFeed implements FeedDefinition<Entry> {
         private final MemoryFeed<Entry> source;
 
         PubFeed(MemoryFeed<Entry> source) {
@@ -420,34 +374,21 @@ final class FeedAdvancedFeaturesTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public boolean accept(Entry entry) {
-            return !entry.key().startsWith("skip");
-        }
-
-        @Override
-        public String dedupKey(Entry entry) {
-            return entry.key();
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(5).pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(Entry entry, FeedContext ctx) {
-            String value = entry.key() + "#" + entry.seq();
-            ctx.afterCommit(() -> pubOut.add(value));
+        public FeedSpec<Entry> spec() {
+            return FeedSpec.of(PubFeed.class)
+                .from(source)
+                .filter(e -> !e.value().key().startsWith("skip"))
+                .dedupBy(e -> e.value().key())
+                .options(o -> o.pageSize(5).pollInterval(Duration.ofSeconds(10)))
+                .forEach((entry, ctx) -> {
+                    String value = entry.value().key() + "#" + entry.value().seq();
+                    ctx.afterCommit(() -> pubOut.add(value));
+                });
         }
     }
 
     @FeedName("paused-feed")
-    private final class PausedFeed implements FeedHandler<Entry> {
+    private final class PausedFeed implements FeedDefinition<Entry> {
         private final MemoryFeed<Entry> source;
 
         PausedFeed(MemoryFeed<Entry> source) {
@@ -455,24 +396,19 @@ final class FeedAdvancedFeaturesTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.startPaused(true).pageSize(5).pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(Entry entry, FeedContext ctx) {
-            String value = entry.key() + "#" + entry.seq();
-            ctx.afterCommit(() -> pausedOut.add(value));
+        public FeedSpec<Entry> spec() {
+            return FeedSpec.of(PausedFeed.class)
+                .from(source)
+                .options(o -> o.startPaused(true).pageSize(5).pollInterval(Duration.ofSeconds(10)))
+                .forEach((entry, ctx) -> {
+                    String value = entry.value().key() + "#" + entry.value().seq();
+                    ctx.afterCommit(() -> pausedOut.add(value));
+                });
         }
     }
 
     @FeedName("global-paused-feed")
-    private final class GlobalPausedFeed implements FeedHandler<Entry> {
+    private final class GlobalPausedFeed implements FeedDefinition<Entry> {
         private final MemoryFeed<Entry> source;
 
         GlobalPausedFeed(MemoryFeed<Entry> source) {
@@ -480,18 +416,15 @@ final class FeedAdvancedFeaturesTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void onEntry(Entry entry, FeedContext ctx) {
-            ctx.afterCommit(() -> pausedOut.add(entry.key()));
+        public FeedSpec<Entry> spec() {
+            return FeedSpec.of(GlobalPausedFeed.class)
+                .from(source)
+                .forEach((entry, ctx) -> ctx.afterCommit(() -> pausedOut.add(entry.value().key())));
         }
     }
 
     @FeedName("global-optout-feed")
-    private final class GlobalOptOutFeed implements FeedHandler<Entry> {
+    private final class GlobalOptOutFeed implements FeedDefinition<Entry> {
         private final MemoryFeed<Entry> source;
 
         GlobalOptOutFeed(MemoryFeed<Entry> source) {
@@ -499,18 +432,11 @@ final class FeedAdvancedFeaturesTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.startPaused(false);
-        }
-
-        @Override
-        public void onEntry(Entry entry, FeedContext ctx) {
-            ctx.afterCommit(() -> pausedOut.add(entry.key()));
+        public FeedSpec<Entry> spec() {
+            return FeedSpec.of(GlobalOptOutFeed.class)
+                .from(source)
+                .options(o -> o.startPaused(false))
+                .forEach((entry, ctx) -> ctx.afterCommit(() -> pausedOut.add(entry.value().key())));
         }
     }
 }

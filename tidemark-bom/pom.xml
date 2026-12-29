@@ -52,7 +52,17 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-cdc</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.tidemark</groupId>
         <artifactId>tidemark-web</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-studio</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

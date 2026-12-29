@@ -1,6 +1,5 @@
 package io.github.khopland.tidemark.test;
 
-import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
@@ -16,18 +15,17 @@ import java.util.stream.IntStream;
 
 import io.github.khopland.tidemark.DeadLetter;
 import io.github.khopland.tidemark.FeedClient;
-import io.github.khopland.tidemark.FeedContext;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedDirection;
 import io.github.khopland.tidemark.FeedException;
-import io.github.khopland.tidemark.FeedHandler;
 import io.github.khopland.tidemark.FeedHistoryEntry;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.PoisonPolicy;
 import io.github.khopland.tidemark.Position;
 import io.github.khopland.tidemark.source.Bounded;
 import io.github.khopland.tidemark.source.CursorCodec;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.source.ReverseCursorSource;
 
@@ -86,33 +84,33 @@ final class DeadLetterTest {
     }
 
     /** Handles numbers, but not those that are broken, and never takes one below zero. */
-    private abstract static class Numbered implements FeedHandler<Integer> {
+    private abstract static class Numbered implements FeedDefinition<Integer> {
         final Numbers source = new Numbers();
         final Set<Integer> broken = ConcurrentHashMap.newKeySet();
         final List<Integer> handled = new CopyOnWriteArrayList<>();
 
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
+        void configure(FeedOptions.Builder options) {
             options.pageSize(4).poisonPolicy(PoisonPolicy.DEAD_LETTER);
         }
 
-        @Override
-        public boolean accept(Integer entry) {
-            return entry % 5 != 0;
+        FeedSpec<Integer> baseSpec() {
+            return FeedSpec.of(getClass())
+                .from(source)
+                .options(this::configure)
+                .filter(e -> e.value() % 5 != 0)
+                .forEach((entry, ctx) -> {
+                    int value = entry.value();
+                    if (broken.contains(value)) {
+                        throw new IllegalStateException(value + " is broken");
+                    }
+                    ctx.connection(); // what a handler writes there commits with the dead letter
+                    ctx.afterCommit(() -> handled.add(value));
+                });
         }
 
         @Override
-        public void onEntry(Integer entry, FeedContext ctx) throws SQLException {
-            if (broken.contains(entry)) {
-                throw new IllegalStateException(entry + " is broken");
-            }
-            ctx.connection(); // what a handler writes there commits with the dead letter
-            ctx.afterCommit(() -> handled.add(entry));
+        public FeedSpec<Integer> spec() {
+            return baseSpec();
         }
     }
 
@@ -122,42 +120,37 @@ final class DeadLetterTest {
     @FeedName("backward")
     private static final class Backward extends Numbered {
         @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD_ONCE;
+        public FeedSpec<Integer> spec() {
+            return baseSpec().direction(FeedDirection.BACKWARD_ONCE);
         }
     }
 
     @FeedName("deduplicated")
     private static final class Deduplicated extends Numbered {
         @Override
-        public String dedupKey(Integer entry) {
-            return "n" + entry;
+        public FeedSpec<Integer> spec() {
+            return baseSpec().dedupBy(e -> "n" + e.value());
         }
     }
 
     @FeedName("careful")
     private static final class Careful extends Numbered {
         @Override
-        public void configure(FeedOptions.Builder options) {
+        void configure(FeedOptions.Builder options) {
             options.pageSize(4);
         }
     }
 
     @FeedName("queue")
-    private record Queue(MemoryQueue<String> queue) implements FeedHandler<String> {
+    private record Queue(MemoryQueue<String> queue) implements FeedDefinition<String> {
         @Override
-        public FeedSource source() {
-            return queue;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.poisonPolicy(PoisonPolicy.DEAD_LETTER);
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            throw new IllegalStateException("no " + entry);
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(Queue.class)
+                .from(queue)
+                .options(o -> o.poisonPolicy(PoisonPolicy.DEAD_LETTER))
+                .forEach((entry, _) -> {
+                    throw new IllegalStateException("no " + entry.value());
+                });
         }
     }
 
@@ -171,7 +164,7 @@ final class DeadLetterTest {
     final FeedTester tester = FeedTester.of(builder -> {
         backward.source.last.set(12);
         backward.broken.addAll(List.of(3, 11));
-        builder.keeperInterval(Duration.ofMillis(50)).handlers(List.of(forward, backward, deduplicated, careful, queue));
+        builder.keeperInterval(Duration.ofMillis(50)).definitions(List.of(forward, backward, deduplicated, careful, queue));
     });
 
     private FeedClient<?> read(String feed) {

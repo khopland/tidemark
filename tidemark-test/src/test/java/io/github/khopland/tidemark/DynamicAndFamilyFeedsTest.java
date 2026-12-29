@@ -13,7 +13,6 @@ import java.util.function.Consumer;
 
 import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.CursorSource;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.source.PartitionedSource;
 import io.github.khopland.tidemark.test.FeedTester;
@@ -133,7 +132,7 @@ final class DynamicAndFamilyFeedsTest {
 
         // Unknown feed name in overrideFeedOptions fails fast
         try (Feeds unknownOverride = Feeds.builder(tester.dataSource())
-                .handler(new ConfigurableFeed(new InMemorySource()))
+                .definition(new ConfigurableFeed(new InMemorySource()))
                 .overrideFeedOptions("nonexistent-feed", o -> o.pageSize(5))
                 .build()) {
             assertThatThrownBy(unknownOverride::start)
@@ -143,11 +142,11 @@ final class DynamicAndFamilyFeedsTest {
     }
 
     // -------------------------------------------------------------------------
-    // Feed handlers
+    // Feed definitions
     // -------------------------------------------------------------------------
 
     @FeedName("reconcile-feed")
-    private final class ReconcileFeed implements FeedHandler<String> {
+    private final class ReconcileFeed implements FeedDefinition<String> {
         private final PartitionedSource<String, Long> source;
         private final Consumer<String> onReset;
 
@@ -157,28 +156,17 @@ final class DynamicAndFamilyFeedsTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(5));
-        }
-
-        @Override
-        public void onEntry(String id, FeedContext ctx) {
-            ctx.afterCommit(() -> reconcileProcessed.add(ctx.partition() + ":" + id));
-        }
-
-        @Override
-        public void onReset(String partition) {
-            onReset.accept(partition);
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(ReconcileFeed.class)
+                .from(source)
+                .options(o -> o.pollInterval(Duration.ofSeconds(5)))
+                .forEach((entry, ctx) -> ctx.afterCommit(() -> reconcileProcessed.add(ctx.partition() + ":" + entry.value())))
+                .onReset(onReset);
         }
     }
 
     @FeedName("supplier-feed")
-    private final class SupplierFeed implements FeedHandler<String> {
+    private final class SupplierFeed implements FeedDefinition<String> {
         private final PartitionedSource<String, Long> source;
 
         SupplierFeed(PartitionedSource<String, Long> source) {
@@ -186,22 +174,15 @@ final class DynamicAndFamilyFeedsTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(5));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.afterCommit(() -> supplierProcessed.add(ctx.partition() + ":" + entry));
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(SupplierFeed.class)
+                .from(source)
+                .options(o -> o.pollInterval(Duration.ofSeconds(5)))
+                .forEach((entry, ctx) -> ctx.afterCommit(() -> supplierProcessed.add(ctx.partition() + ":" + entry.value())));
         }
     }
 
-    private final class ConfigurableFeed implements FeedHandler<String> {
+    private final class ConfigurableFeed implements FeedDefinition<String> {
         private final InMemorySource source;
 
         ConfigurableFeed(InMemorySource source) {
@@ -209,20 +190,15 @@ final class DynamicAndFamilyFeedsTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(ConfigurableFeed.class)
+                .from(source)
+                .options(o -> o.pageSize(25).pollInterval(Duration.ofSeconds(30)))
+                .forEach((_, _) -> {});
         }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(25).pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {}
     }
 
-    private final class ExtraFeed implements FeedHandler<String> {
+    private final class ExtraFeed implements FeedDefinition<String> {
         private final InMemorySource source;
 
         ExtraFeed(InMemorySource source) {
@@ -230,12 +206,11 @@ final class DynamicAndFamilyFeedsTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(ExtraFeed.class)
+                .from(source)
+                .forEach((_, _) -> {});
         }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {}
     }
 
     /** Minimal single-partition in-memory CursorSource for self-contained tests. */

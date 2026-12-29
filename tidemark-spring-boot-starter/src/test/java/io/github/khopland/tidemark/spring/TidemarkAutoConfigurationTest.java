@@ -10,15 +10,14 @@ import javax.sql.DataSource;
 
 import io.github.khopland.tidemark.DedupScope;
 import io.github.khopland.tidemark.Feed;
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedHealthAction;
 import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.micrometer.FeedMetrics;
 import io.github.khopland.tidemark.micrometer.MicrometerFeedObserver;
 import io.github.khopland.tidemark.micrometer.ObservationFeedObserver;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.test.MemoryFeed;
 import io.github.khopland.tidemark.test.TestDatabase;
 
@@ -72,23 +71,22 @@ final class TidemarkAutoConfigurationTest {
         }
     }
 
-    static class NumbersFeed implements FeedHandler<String> {
+    static class NumbersFeed implements FeedDefinition<String> {
 
         final MemoryFeed<String> source = MemoryFeed.<String>of().append(List.of("one", "two"));
         final List<String> failOn = new CopyOnWriteArrayList<>();
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) throws SQLException {
-            ctx.get(JdbcClient.class).sql("INSERT INTO seen VALUES (?, 'client')").param(entry).update();
-            ctx.get(JdbcTemplate.class).update("INSERT INTO seen VALUES (?, 'template')", entry);
-            if (failOn.contains(entry)) {
-                throw new IllegalStateException(entry);
-            }
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(NumbersFeed.class)
+                .from(source)
+                .forEach((entry, ctx) -> {
+                    ctx.get(JdbcClient.class).sql("INSERT INTO seen VALUES (?, 'client')").param(entry.value()).update();
+                    ctx.get(JdbcTemplate.class).update("INSERT INTO seen VALUES (?, 'template')", entry.value());
+                    if (failOn.contains(entry.value())) {
+                        throw new IllegalStateException(entry.value());
+                    }
+                });
         }
     }
 

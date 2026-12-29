@@ -20,29 +20,21 @@ nothing else to run.
 Three nodes, one feed of releases, and a table with each release once:
 
 ```java
-public class ReleasesFeed implements FeedHandler<FeedItem> {
-
-    @Override
-    public FeedSource source() {
-        return WebFeedSource.of("https://example.com/releases.atom");
-    }
-
-    @Override
-    public void onEntry(FeedItem release, FeedContext ctx) throws SQLException {
-        try (PreparedStatement insert = ctx.connection().prepareStatement("""
+FeedSpec<FeedItem> releases = FeedSpec.named("releases")
+    .from(WebFeedSource.of("https://example.com/releases.atom"))
+    .coalesceBy(e -> e.value().id(), (_, newer) -> newer)
+    .onEntry((entry, ctx) -> {
+        ctx.update("""
                 INSERT INTO releases (id, title) VALUES (?, ?)
-                ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title""")) {
-            insert.setString(1, release.id());
-            insert.setString(2, release.title());
-            insert.executeUpdate(); // commits together with the position. A release that is edited comes again
-        }
-    }
-}
+                ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title""",
+            entry.value().id(), entry.value().title());
+        return Outcome.ok(); // commits together with the position
+    });
 ```
 
 ```java
 // The same on every node
-try (Feeds feeds = Feeds.builder(dataSource).handler(new ReleasesFeed()).build()) {
+try (Feeds feeds = Feeds.builder(dataSource).spec(releases).build()) {
     feeds.start(); // creates the tables, and reads in the background
     awaitShutdown();
 }
@@ -114,10 +106,12 @@ scope `read:packages`. Put it in `~/.m2/settings.xml`, under the id of the repos
 | Module | What it has |
 |---|---|
 | `tidemark-bom` | The versions of the others, to import |
-| `tidemark-core` | The feeds, published feeds, and sources for database tables and changing partitions. Needs only the Postgres driver and SLF4J |
-| `tidemark-web` | Atom, RSS, JSON Feed, HTTP APIs, server-sent events and log files |
+| `tidemark-core` | Declarative `FeedSpec` pipelines, `Entry<E>`, sealed `Outcome`, key-sharded virtual lanes, hybrid `LISTEN/NOTIFY`, upcasters, cluster rate limits, shadow diffs, `TransactionalSink`, published feeds, and `JdbcFeedSource`. Needs only the Postgres driver and SLF4J |
+| `tidemark-cdc` | Native PostgreSQL logical replication (`pgoutput`) `PostgresCdcSource` with `Lsn` cursors and leased slot failover |
+| `tidemark-web` | Atom, RSS, JSON Feed, CloudEvents 1.0, `WebhookSink` (HMAC-SHA256 + circuit breaker), `WebhookIngress`, HTTP APIs, SSE and log files |
+| `tidemark-studio` | Zero-dependency embeddable Ops UI and JSON API (`TidemarkStudio`) |
 | `tidemark-kafka` | A Kafka topic as a source or a sink |
-| `tidemark-spring-boot-starter` | Feeds as Spring beans, and events that commit with `@Transactional` methods |
+| `tidemark-spring-boot-starter` | Feeds as Spring Boot 4 beans, `@Transactional` publishing, DevTools integration, local Studio and opt-in localhost-only Debug MCP |
 | `tidemark-micrometer` | Metrics and traces, for Prometheus, OpenTelemetry and others |
 | `tidemark-test` | A JUnit extension, sources in memory and test kits for your own sources |
 

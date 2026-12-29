@@ -11,7 +11,6 @@ import java.util.stream.Stream;
 
 import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.CursorSource;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.source.Lag;
 import io.github.khopland.tidemark.source.Page;
 
@@ -68,17 +67,10 @@ class FeedLagTest {
                 return behind.behind(cursor);
             }
         }
-        return new Feed<>(name, new FeedHandler<>() {
-            private final Source source = new Source();
-
-            @Override
-            public FeedSource source() {
-                return source;
-            }
-
-            @Override
-            public void onEntry(String entry, FeedContext ctx) {}
-        }, FeedOptions.builder().build());
+        FeedSpec<String> spec = FeedSpec.named(name)
+            .from(new Source())
+            .forEach((_, _) -> {});
+        return new Feed<>(name, spec, FeedOptions.builder().build(), null, null);
     }
 
     /** A partition at 7, or the feed's own row if {@code partition} is empty. */

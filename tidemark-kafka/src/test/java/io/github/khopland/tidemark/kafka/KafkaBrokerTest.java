@@ -8,12 +8,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedPublication;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.PublishedFeed;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.test.FeedTester;
 
@@ -112,25 +109,13 @@ final class KafkaBrokerTest {
 
     interface OrderEvents extends PublishedFeed<String> {}
 
-    @FeedName("orders")
-    record Orders(String topic, List<ConsumerRecord<String, String>> read) implements FeedHandler<ConsumerRecord<String, String>> {
-
-        @Override
-        public FeedSource source() {
-            return KafkaSource.strings(topic, Broker.servers());
-        }
-
-        @Override
-        public void onEntry(ConsumerRecord<String, String> record, FeedContext ctx) {
-            read.add(record);
-        }
-    }
-
     @Test
     void carriesAPublishedFeedToAFeedThatReadsIt() throws Exception {
         String topic = Broker.topic(3);
         List<ConsumerRecord<String, String>> read = new CopyOnWriteArrayList<>();
-        try (FeedTester tester = FeedTester.of(builder -> builder.handler(new Orders(topic, read))
+        try (FeedTester tester = FeedTester.of(builder -> builder
+            .spec(FeedSpec.named("orders").from(KafkaSource.strings(topic, Broker.servers()))
+                .forEach((entry, _) -> read.add(entry.value())))
             .publish(FeedPublication.of(OrderEvents.class).to("kafka", KafkaSink.topic(topic, Broker.servers())))).start()) {
             OrderEvents events = tester.feeds().publisher(OrderEvents.class);
             for (int i = 0; i < 20; i++) {

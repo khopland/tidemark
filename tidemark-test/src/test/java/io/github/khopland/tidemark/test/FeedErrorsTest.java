@@ -14,11 +14,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedObserver;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.PoisonPolicy;
@@ -54,8 +53,8 @@ final class FeedErrorsTest {
         db.close();
     }
 
-    private Feeds start(FeedHandler<?> handler) {
-        return start(Feeds.builder(db.dataSource()).handler(handler));
+    private Feeds start(FeedDefinition<?> definition) {
+        return start(Feeds.builder(db.dataSource()).definition(definition));
     }
 
     private static Feeds start(Feeds.Builder builder) {
@@ -66,19 +65,21 @@ final class FeedErrorsTest {
 
     /** Handles entries, but not "bad" ones. */
     @FeedName("strict")
-    private record Strict(FeedSource source, PoisonPolicy poison, CountDownLatch failed, List<String> handled) implements FeedHandler<String> {
+    private record Strict(FeedSource source, PoisonPolicy poison, CountDownLatch failed, List<String> handled) implements FeedDefinition<String> {
         @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofMillis(20)).retryBackoff(Duration.ofMillis(20), Duration.ofMillis(20)).poisonPolicy(poison);
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            if (entry.equals("bad")) {
-                failed.countDown();
-                throw new NoClassDefFoundError("com/example/Missing");
-            }
-            handled.add(entry);
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(Strict.class)
+                .<String>fromSource(source)
+                .options(options -> options.pollInterval(Duration.ofMillis(20))
+                    .retryBackoff(Duration.ofMillis(20), Duration.ofMillis(20))
+                    .poisonPolicy(poison))
+                .forEach((entry, _) -> {
+                    if (entry.value().equals("bad")) {
+                        failed.countDown();
+                        throw new NoClassDefFoundError("com/example/Missing");
+                    }
+                    handled.add(entry.value());
+                });
         }
     }
 
@@ -171,7 +172,7 @@ final class FeedErrorsTest {
     @Test
     void newPartitionsAreFoundAfterAnErrorWhileListingThem() throws Exception {
         Strict handler = strict(new Growing(), PoisonPolicy.HALT, 0);
-        try (Feeds _ = start(Feeds.builder(db.dataSource()).keeperInterval(Duration.ofMillis(20)).handler(handler))) {
+        try (Feeds _ = start(Feeds.builder(db.dataSource()).keeperInterval(Duration.ofMillis(20)).definition(handler))) {
             await(() -> handler.handled.contains("entry of 1"));
         }
     }
@@ -200,7 +201,7 @@ final class FeedErrorsTest {
         };
         MemoryFeed<String> source = MemoryFeed.of();
         Strict handler = strict(source, PoisonPolicy.HALT, 0);
-        try (Feeds feeds = start(Feeds.builder(db.dataSource()).handler(handler).observer(failing).observer(recording))) {
+        try (Feeds feeds = start(Feeds.builder(db.dataSource()).definition(handler).observer(failing).observer(recording))) {
             for (int i = 0; i < 20; i++) {
                 int read = i;
                 source.append("e" + i);

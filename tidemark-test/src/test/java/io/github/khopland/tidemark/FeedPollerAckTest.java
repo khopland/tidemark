@@ -14,7 +14,6 @@ import javax.sql.DataSource;
 
 import io.github.khopland.tidemark.source.AckSource;
 import io.github.khopland.tidemark.source.Delivery;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.test.FeedTester;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -45,7 +44,7 @@ final class FeedPollerAckTest {
         }
         store = new FeedStore(new Db(tester.dataSource(), "tidemark", () -> Duration.ZERO));
         store.create(List.of(FeedStore.Start.feed("acked", false), new FeedStore.Start("acked", LANE, null, null, null, false, null, null)));
-        feed = new Feed<>("acked", new AckedFeed(), FeedOptions.builder().build());
+        feed = new Feed<>("acked", ackedSpec(), FeedOptions.builder().build(), null, null);
         feed.partitions();
         poller = new FeedPoller(() -> true, tester.dataSource(), store, FeedObserver.NOOP, Map.of());
     }
@@ -141,7 +140,7 @@ final class FeedPollerAckTest {
 
     @Test
     void aCommitThatFailsIsNotBlamedOnTheEntry() throws Exception {
-        feed = new Feed<>("acked", new AckedFeed(), FeedOptions.builder().poisonPolicy(PoisonPolicy.DEAD_LETTER).build());
+        feed = new Feed<>("acked", ackedSpec(), FeedOptions.builder().poisonPolicy(PoisonPolicy.DEAD_LETTER).build(), null, null);
         poller = new FeedPoller(() -> true, failingFirstCommit(tester.dataSource()), store, FeedObserver.NOOP, Map.of());
         onEntry = this::handle;
         queue.waiting.add("a");
@@ -198,15 +197,9 @@ final class FeedPollerAckTest {
         }
     }
 
-    private final class AckedFeed implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return queue;
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            onEntry.accept(entry, ctx);
-        }
+    private FeedSpec<String> ackedSpec() {
+        return FeedSpec.named("acked")
+            .from(queue)
+            .forEach((entry, ctx) -> onEntry.accept(entry.value(), ctx));
     }
 }

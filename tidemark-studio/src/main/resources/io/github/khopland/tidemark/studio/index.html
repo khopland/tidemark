@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tidemark Studio</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --fg:#f1f5f9; --muted:#94a3b8; --border:#334155; --ok:#10b981; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--fg); padding:24px; }
+  header { display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:14px; margin-bottom:20px; }
+  h1 { margin:0; font-size:20px; }
+  .badge { padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; }
+  .UP { background:rgba(16,185,129,.2); color:var(--ok); }
+  .DEGRADED { background:rgba(245,158,11,.2); color:var(--warn); }
+  .DOWN, .STOPPED { background:rgba(239,68,68,.2); color:var(--err); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(360px,1fr)); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; }
+  .card-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; }
+  .name { font-weight:700; font-size:15px; }
+  .meta { font-size:12px; color:var(--muted); margin-bottom:10px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; margin-bottom:10px; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--border); }
+  th { color:var(--muted); font-size:11px; text-transform:uppercase; }
+  .actions { display:flex; gap:6px; flex-wrap:wrap; }
+  button { background:#334155; color:var(--fg); border:1px solid #475569; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; }
+  button:hover { background:#475569; }
+  .err-text { color:var(--err); font-size:11.5px; word-break:break-word; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Tidemark Studio</h1>
+    <div id="sub" style="font-size:12px;color:var(--muted)">Loading feeds...</div>
+  </div>
+  <div style="display:flex;gap:10px;align-items:center">
+    <span id="health" class="badge">...</span>
+    <button onclick="refresh()">Refresh</button>
+  </div>
+</header>
+<div id="feeds" class="grid"></div>
+<script>
+async function act(feed, action) {
+  await fetch(`api/feeds/${encodeURIComponent(feed)}/${action}`, { method: 'POST' });
+  await refresh();
+}
+async function refresh() {
+  const res = await fetch('api/overview');
+  const data = await res.json();
+  const h = document.getElementById('health');
+  h.textContent = data.health;
+  h.className = 'badge ' + data.health;
+  document.getElementById('sub').textContent = `Schema: ${data.schema} · ${data.feeds.length} feeds · Auto-refreshes every 3s`;
+  const container = document.getElementById('feeds');
+  container.innerHTML = data.feeds.map(f => `
+    <div class="card">
+      <div class="card-head">
+        <span class="name">${f.name}</span>
+        <span class="badge ${f.paused ? 'DEGRADED' : 'UP'}">${f.paused ? 'PAUSED' : 'ACTIVE'}</span>
+      </div>
+      <div class="meta">Direction: ${f.direction} · Dead letters: <strong>${f.deadLetters}</strong>${f.upstreams.length ? ' · Upstream: ' + f.upstreams.join(', ') : ''}</div>
+      <table>
+        <thead><tr><th>Partition</th><th>Ingested</th><th>Lag</th><th>Failures</th></tr></thead>
+        <tbody>${f.partitions.map(p => `
+          <tr>
+            <td>${p.name}</td>
+            <td>${p.ingested}</td>
+            <td>${p.lag ?? '—'}</td>
+            <td>${p.failures}</td>
+          </tr>
+          ${p.lastError ? `<tr><td colspan="4" class="err-text">${p.lastError}</td></tr>` : ''}
+        `).join('')}</tbody>
+      </table>
+      <div class="actions">
+        <button onclick="act('${f.name}','poll')">Poll Now</button>
+        ${f.paused
+          ? `<button onclick="act('${f.name}','resume')">Resume</button>`
+          : `<button onclick="act('${f.name}','pause')">Pause</button>`}
+        ${f.deadLetters > 0 ? `<button onclick="act('${f.name}','retry-dead-letters')">Retry ${f.deadLetters} DLQ</button>` : ''}
+      </div>
+    </div>
+  `).join('');
+}
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

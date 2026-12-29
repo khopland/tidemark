@@ -13,8 +13,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.LongStream;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.source.Page;
@@ -45,18 +44,12 @@ final class TableInUseTest {
     @Test
     void aRowThatCommitsAfterAHigherOneIsNotSkipped() throws Exception {
         List<String> seen = new CopyOnWriteArrayList<>();
-        final class OrdersFeed implements FeedHandler<JdbcRow<String>> {
-            @Override
-            public FeedSource source() {
-                return orders();
-            }
-
-            @Override
-            public void onEntry(JdbcRow<String> row, FeedContext ctx) {
+        var feeds = tester.node(builder -> builder.spec(FeedSpec.named("orders")
+            .from(orders())
+            .forEach((entry, _) -> {
+                JdbcRow<String> row = entry.value();
                 seen.add(row.cursor() + " " + row.value());
-            }
-        }
-        var feeds = tester.node(builder -> builder.handler(new OrdersFeed()));
+            })));
         try (Connection slow = begin()) {
             insert(slow, "slow");
             execute("INSERT INTO orders (payload) VALUES ('fast')");

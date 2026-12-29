@@ -5,13 +5,9 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PoisonPolicy;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.test.FeedTester;
 import io.github.khopland.tidemark.test.MemoryFeed;
 
@@ -28,35 +24,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 final class FeedMetricsTest {
 
-    @FeedName("orders")
-    private static final class Orders implements FeedHandler<String> {
-
-        final MemoryFeed<String> source = MemoryFeed.of();
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.poisonPolicy(PoisonPolicy.DEAD_LETTER);
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            if (entry.startsWith("bad")) {
-                throw new IllegalStateException(entry);
-            }
-        }
-    }
-
-    private final Orders orders = new Orders();
+    private final MemoryFeed<String> source = MemoryFeed.of();
     private final MeterRegistry registry = new SimpleMeterRegistry();
     private final ObservationRegistry observations = ObservationRegistry.create();
 
+    private FeedSpec<String> ordersSpec(MemoryFeed<String> src) {
+        return FeedSpec.named("orders")
+            .from(src)
+            .options(o -> o.poisonPolicy(PoisonPolicy.DEAD_LETTER))
+            .forEach((entry, _) -> {
+                if (entry.value().startsWith("bad")) {
+                    throw new IllegalStateException(entry.value());
+                }
+            });
+    }
+
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(builder -> builder.handler(orders)
+    final FeedTester tester = FeedTester.of(builder -> builder.spec(ordersSpec(source))
         .observer(new MicrometerFeedObserver(registry)).observer(new ObservationFeedObserver(observations)));
 
     private double gauge(String name) {
@@ -70,7 +54,7 @@ final class FeedMetricsTest {
     @Test
     void gaugesAreWhatTheDatabaseSays() {
         try (FeedMetrics metrics = new FeedMetrics(tester.feeds(), Duration.ofHours(1))) {
-            orders.source.append(List.of("a", "b"));
+            source.append(List.of("a", "b"));
             tester.read();
             metrics.bindTo(registry);
             metrics.refresh();
@@ -88,7 +72,7 @@ final class FeedMetricsTest {
             assertThat(gauge(FeedMetrics.CURSOR_AGE)).isBetween(3600.0, 3700.0);
 
             tester.feed("orders").resume();
-            orders.source.append("bad");
+            source.append("bad");
             tester.read();
             metrics.refresh();
             assertThat(gauge(FeedMetrics.DEAD_LETTERS)).isEqualTo(1);
@@ -111,7 +95,7 @@ final class FeedMetricsTest {
 
     @Test
     void theyComeByThemselvesOnceTheFeedsRun() throws Exception {
-        try (Feeds late = Feeds.builder(tester.dataSource()).handler(new Orders()).readInBackground(false).build();
+        try (Feeds late = Feeds.builder(tester.dataSource()).spec(ordersSpec(MemoryFeed.of())).readInBackground(false).build();
              FeedMetrics metrics = new FeedMetrics(late)) {
             metrics.bindTo(registry);
             assertThat(registry.get(FeedMetrics.STATUS_AGE).gauge().value()).isNaN();
@@ -138,7 +122,7 @@ final class FeedMetricsTest {
                 return context.getName().equals(ObservationFeedObserver.NAME);
             }
         });
-        orders.source.append(List.of("a", "bad", "c"));
+        source.append(List.of("a", "bad", "c"));
         tester.read();
         assertThat(entries(MicrometerFeedObserver.RAW)).isEqualTo(3);
         assertThat(entries(MicrometerFeedObserver.ACCEPTED)).isEqualTo(3);

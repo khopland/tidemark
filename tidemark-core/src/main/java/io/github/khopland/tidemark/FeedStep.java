@@ -81,7 +81,7 @@ record FeedStep<E>(
         Page<E, C> page = reverse == null ? source.read(partition, from, max)
             : reverse.readBackward(partition, from, bursts && lower != null ? codec.decode(lower) : null, max);
         String next = Feed.encode(codec, page.next());
-        List<E> entries = feed.untilStop(page.entries());
+        List<E> entries = feed.untilStop(row, page.entries());
         boolean stopped = entries.size() < page.entries().size();
         boolean stuck = page.isEmpty() && next.equals(at);
         boolean ended = stopped || stuck || !page.more();

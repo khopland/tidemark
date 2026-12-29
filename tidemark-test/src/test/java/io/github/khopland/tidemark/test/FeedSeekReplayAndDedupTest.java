@@ -11,11 +11,8 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 
-import io.github.khopland.tidemark.FeedContext;
 import io.github.khopland.tidemark.FeedDirection;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.Position;
 import io.github.khopland.tidemark.ReplayStatus;
@@ -48,9 +45,13 @@ final class FeedSeekReplayAndDedupTest {
     @RegisterExtension
     final FeedTester tester = FeedTester.of(feeds -> feeds
         .keeperInterval(Duration.ofMillis(25))
-        .handler(new BtfFeed(btfSource))
-        .handler(new LogFeed(logSource))
-        .handler(new DedupFeed(dedupSource)));
+        .spec(toOut("btf", btfSource).direction(FeedDirection.BACKWARD_THEN_FORWARD))
+        .spec(toOut("log", logSource))
+        .spec(FeedSpec.named("dedup")
+            .from(dedupSource)
+            .dedupBy(entry -> entry.value())
+            .options(options -> options.dedupRetention(Duration.ofDays(10)).pollInterval(Duration.ofSeconds(30)))
+            .forEach((entry, ctx) -> ctx.afterCommit(() -> out.add(entry.value())))));
 
     private void poll(String feed) {
         tester.feed(feed).pollNow();
@@ -358,62 +359,10 @@ final class FeedSeekReplayAndDedupTest {
         }
     }
 
-    private abstract class ToOut implements FeedHandler<String> {
-        private final FeedSource source;
-
-        ToOut(FeedSource source) {
-            this.source = source;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.afterCommit(() -> out.add(entry));
-        }
-    }
-
-    @FeedName("btf")
-    private final class BtfFeed extends ToOut {
-        BtfFeed(FeedSource source) {
-            super(source);
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD_THEN_FORWARD;
-        }
-    }
-
-    @FeedName("log")
-    private final class LogFeed extends ToOut {
-        LogFeed(FeedSource source) {
-            super(source);
-        }
-    }
-
-    @FeedName("dedup")
-    private final class DedupFeed extends ToOut {
-        DedupFeed(FeedSource source) {
-            super(source);
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.dedupRetention(Duration.ofDays(10)).pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public String dedupKey(String entry) {
-            return entry;
-        }
+    private FeedSpec<String> toOut(String name, FeedSource source) {
+        return FeedSpec.named(name)
+            .<String>fromSource(source)
+            .options(options -> options.pageSize(2).pollInterval(Duration.ofSeconds(30)))
+            .forEach((entry, ctx) -> ctx.afterCommit(() -> out.add(entry.value())));
     }
 }

@@ -91,10 +91,11 @@ final class FeedLogs {
             List<FeedEvent<E>> events = new ArrayList<>(rows.size());
             for (FeedStore.Event row : rows) {
                 try {
-                    E value = Objects.requireNonNull(codec().decode(row.payload()), "decoded to null");
+                    UpcasterRegistry.Result upgraded = upcasters.apply(row.payload(), row.contentType(), row.headers());
+                    E value = Objects.requireNonNull(codec().decode(upgraded.payload()), "decoded to null");
                     events.add(new FeedEvent<>(publication.name(), row.position(), row.id(), row.key(), value,
-                        row.contentType(), row.payload(), row.headers(), row.appendedAt(), row.publishedAt()));
-                } catch (RuntimeException e) {
+                        row.contentType(), upgraded.payload(), upgraded.headers(), row.appendedAt(), row.publishedAt()));
+                } catch (Exception e) {
                     throw new FeedException(
                         "Failed to decode event " + row.position() + " of published feed '" + publication.name() + "'", e);
                 }
@@ -110,14 +111,16 @@ final class FeedLogs {
     private final Set<Log<?>> appendedTo = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean waking = new AtomicBoolean();
     private final EventCodecs codecs;
+    private final UpcasterRegistry upcasters;
     private final TransactionBinding transactions;
     private final Supplier<Map<String, String>> headers;
     private volatile boolean attached;
     private volatile @Nullable Started started;
 
     /** @param headers those of every event, asked for each time some are appended */
-    FeedLogs(EventCodecs codecs, TransactionBinding transactions, Supplier<Map<String, String>> headers) {
+    FeedLogs(EventCodecs codecs, UpcasterRegistry upcasters, TransactionBinding transactions, Supplier<Map<String, String>> headers) {
         this.codecs = codecs;
+        this.upcasters = upcasters;
         this.transactions = transactions;
         this.headers = headers;
     }
@@ -234,7 +237,8 @@ final class FeedLogs {
     }
 
     private static void checkHeader(@Nullable String name, @Nullable String value) {
-        if (name == null || name.isBlank() || name.startsWith(RESERVED_HEADERS)) {
+        boolean allowedReserved = UpcasterRegistry.TYPE_HEADER.equals(name) || UpcasterRegistry.VERSION_HEADER.equals(name);
+        if (name == null || name.isBlank() || (name.startsWith(RESERVED_HEADERS) && !allowedReserved)) {
             throw new IllegalArgumentException("A header's name can't be blank or start with '" + RESERVED_HEADERS + "', as '" + name + "' does");
         }
         if (value == null || name.indexOf('\0') >= 0 || value.indexOf('\0') >= 0) {

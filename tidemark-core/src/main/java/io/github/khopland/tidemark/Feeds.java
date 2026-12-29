@@ -23,16 +23,18 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Reads feeds on any number of nodes, with the positions in Postgres:
+ * Reads feeds on any number of nodes, with positions, leases, rate limits, and events in Postgres:
  *
  * <pre>{@code
  * Feeds feeds = Feeds.builder(dataSource)
- *     .handler(new ReleasesFeed())
+ *     .spec(FeedSpec.named("releases")
+ *         .from(WebFeedSource.of("https://example.com/releases.atom"))
+ *         .forEach((entry, ctx) -> ctx.update(
+ *             "INSERT INTO releases (id, title) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title",
+ *             entry.value().id(), entry.value().title())))
  *     .build();
  * feeds.start();
  * }</pre>
- *
- * <p>Run the same on every node. Each partition is read by one of them at a time, and by another when that one stops or dies.
  */
 public final class Feeds implements AutoCloseable {
 
@@ -41,12 +43,25 @@ public final class Feeds implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(Feeds.class);
 
     /** What there is once the feeds have started. */
-    record Running(FeedStore store, FeedPoller poller, FeedKeeper keeper, Dispatcher dispatcher) {
+    record Running(
+        FeedStore store,
+        FeedPoller poller,
+        FeedKeeper keeper,
+        Dispatcher dispatcher,
+        @Nullable String notifyChannel
+    ) {
 
         /** Has all partitions and replays of feeds read soon, or if {@code partition} isn't null that one and its replays. */
         void wake(Collection<String> feeds, @Nullable String partition) {
             store.wake(feeds, partition);
             dispatcher.signal();
+            if (notifyChannel != null && !feeds.isEmpty()) {
+                try {
+                    store.notifyWake(notifyChannel, String.join(",", feeds));
+                } catch (RuntimeException e) {
+                    log.debug("Best-effort pg_notify on {} failed", notifyChannel, e);
+                }
+            }
         }
     }
 
@@ -60,8 +75,8 @@ public final class Feeds implements AutoCloseable {
 
     private Feeds(Builder config) {
         this.config = config;
-        this.logs = new FeedLogs(config.codecs, config.transactions, config.eventHeaders);
-        config.handlers.forEach(this::register);
+        this.logs = new FeedLogs(config.codecs, config.upcasters, config.transactions, config.eventHeaders);
+        config.specs.forEach(entry -> register(entry.spec(), entry.definitionType(), null));
         config.publications.forEach(this::register);
     }
 
@@ -75,12 +90,23 @@ public final class Feeds implements AutoCloseable {
     // -------------------------------------------------------------------------
 
     /**
-     * Registers a feed.
+     * Registers a declarative {@link FeedSpec}.
      *
      * @throws IllegalStateException after {@link #start()}
      */
-    public <E> void register(FeedHandler<E> handler) {
-        register(Feed.resolveName(Objects.requireNonNull(handler, "handler").getClass()), handler);
+    public <E> void register(FeedSpec<E> spec) {
+        Objects.requireNonNull(spec, "spec");
+        register(spec, null, null);
+    }
+
+    /**
+     * Registers a class-based {@link FeedDefinition}.
+     *
+     * @throws IllegalStateException after {@link #start()}
+     */
+    public <E> void register(FeedDefinition<E> definition) {
+        Objects.requireNonNull(definition, "definition");
+        register(Objects.requireNonNull(definition.spec(), "FeedDefinition.spec() returned null"), definition.getClass(), null);
     }
 
     /**
@@ -92,18 +118,22 @@ public final class Feeds implements AutoCloseable {
     public synchronized <E> void register(FeedPublication<E> publication) {
         checkNotStarted(publication.name());
         FeedLogs.Log<E> log = logs.register(publication);
-        publication.sinks().forEach((name, to) -> register(FeedPublication.relayName(publication.name(), name),
-            new RelayHandler<>(new FeedLogSource<>(log, to.sink()), to.startAt())));
+        publication.sinks().forEach((name, to) -> {
+            String relayName = FeedPublication.relayName(publication.name(), name);
+            RelayHandler<E> relay = new RelayHandler<>(new FeedLogSource<>(log, to.sink()), to.startAt());
+            register(relay.toSpec(relayName), RelayHandler.class, relay);
+        });
     }
 
-    private synchronized <E> void register(String name, FeedHandler<E> handler) {
+    private synchronized <E> void register(FeedSpec<E> spec, @Nullable Class<?> definitionType, @Nullable RelayHandler<?> relay) {
+        String name = spec.name();
         checkNotStarted(name);
         FeedOptions.Builder options = FeedOptions.builder();
         config.defaults.accept(options);
-        handler.configure(options);
+        spec.optionConfigurers().forEach(c -> c.accept(options));
         config.overrides.getOrDefault(name, _ -> {}).accept(options);
         Map<String, Feed<?>> next = new LinkedHashMap<>(feeds);
-        if (next.putIfAbsent(name, new Feed<>(name, handler, options.build())) != null) {
+        if (next.putIfAbsent(name, new Feed<>(name, spec, options.build(), definitionType, relay)) != null) {
             throw new IllegalArgumentException("Duplicate feed name: '" + name + "'");
         }
         feeds = Collections.unmodifiableMap(next);
@@ -136,10 +166,10 @@ public final class Feeds implements AutoCloseable {
     // Operating
     // -------------------------------------------------------------------------
 
-    /** Operates the feed of this handler. */
+    /** Operates the feed of this definition class. */
     @SuppressWarnings("unchecked")
-    public <E> FeedClient<E> of(Class<? extends FeedHandler<E>> feedClass) {
-        return (FeedClient<E>) feed(Feed.resolveName(feedClass));
+    public <E> FeedClient<E> of(Class<? extends FeedDefinition<E>> definitionClass) {
+        return (FeedClient<E>) feed(Feed.resolveName(definitionClass));
     }
 
     /** Operates what {@code sink} of the published {@code feed} has sent. */
@@ -157,6 +187,42 @@ public final class Feeds implements AutoCloseable {
     public FeedAdmin admin() {
         Running now = running();
         return new FeedAdmin(this, now, now.store());
+    }
+
+    /**
+     * Records a divergence detected between a shadow/canary feed and its baseline feed.
+     */
+    public void recordShadowDiff(
+        String shadowFeed, String baselineFeed, String partition, @Nullable String cursor,
+        String baselineHash, String shadowHash, @Nullable String detail
+    ) {
+        running().store().putShadowDiff(
+            require(shadowFeed).name(), require(baselineFeed).name(), partition, cursor, baselineHash, shadowHash, detail);
+    }
+
+    /** Returns the most recent shadow divergences recorded for {@code shadowFeed}. */
+    public List<ShadowDiff> shadowDiffs(String shadowFeed, int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1, not " + limit);
+        }
+        return running().store().shadowDiffs(require(shadowFeed).name(), limit);
+    }
+
+    /** Clears recorded shadow divergences for {@code shadowFeed}. */
+    public void clearShadowDiffs(String shadowFeed) {
+        running().store().clearShadowDiffs(require(shadowFeed).name());
+    }
+
+    /**
+     * Promotes a verified shadow feed over its baseline: pauses {@code baselineFeed} and resumes
+     * {@code shadowFeed} so the candidate takes over cleanly.
+     */
+    public void promoteShadow(String shadowFeed, String baselineFeed, String by) {
+        String shadow = require(shadowFeed).name();
+        String baseline = require(baselineFeed).name();
+        Objects.requireNonNull(by, "by");
+        feed(baseline).pause("Promoted shadow feed '" + shadow + "'", by);
+        feed(shadow).resume();
     }
 
     /**
@@ -197,11 +263,6 @@ public final class Feeds implements AutoCloseable {
     /**
      * Answers a request for a served document. Call it from your web framework for {@code GET} and
      * {@code HEAD}, after checking that the caller may read the feed, and send what it returns.
-     *
-     * @param path        path in the application, as given to {@link FeedPublication#serve}
-     * @param address     the full address requested, with its query: the document's links are made from it
-     * @param ifNoneMatch the request's {@code If-None-Match} header, if it has one
-     * @return empty if nothing is served at {@code path}
      */
     public Optional<FeedResponse> serve(String path, URI address, @Nullable String ifNoneMatch) {
         return logs.serve(Objects.requireNonNull(path, "path"), Objects.requireNonNull(address, "address"), ifNoneMatch);
@@ -223,9 +284,7 @@ public final class Feeds implements AutoCloseable {
     }
 
     /**
-     * Creates or updates the tables, opens the sources and starts reading. Returns once the partitions of all sources are
-     * known, unless that takes more than 30 seconds. Does nothing if the feeds are running, and starts them again after
-     * {@link #close()}.
+     * Creates or updates the tables, opens the sources and starts reading.
      */
     public synchronized void start() {
         if (isRunning()) {
@@ -248,9 +307,20 @@ public final class Feeds implements AutoCloseable {
         FeedObserver observer = config.observers.stream().<FeedObserver>map(QuietFeedObserver::new)
             .reduce(FeedObserver.NOOP, FeedObserver::and);
         FeedPoller poller = new FeedPoller(this::isRunning, config.dataSource, store, observer, Map.copyOf(config.contexts));
-        Dispatcher dispatcher = new Dispatcher(feeds, store, poller, config.lease);
+        final Dispatcher[] holder = new Dispatcher[1];
+        WakeListener wakeListener = config.wakeMode == WakeMode.AUTO_LISTEN && config.readInBackground
+            ? new WakeListener(config.dataSource, config.schema, () -> {
+                Dispatcher d = holder[0];
+                if (d != null) {
+                    d.signal();
+                }
+            })
+            : null;
+        Dispatcher dispatcher = new Dispatcher(feeds, store, poller, config.lease, wakeListener);
+        holder[0] = dispatcher;
         FeedKeeper keeper = new FeedKeeper(feeds.values(), config.keeperInterval, dispatcher::isOpen, store, logs);
-        Running now = new Running(store, poller, keeper, dispatcher);
+        String notifyChannel = config.wakeMode == WakeMode.AUTO_LISTEN ? WakeListener.CHANNEL + "_" + config.schema : null;
+        Running now = new Running(store, poller, keeper, dispatcher, notifyChannel);
         running = now;
         try {
             createFeeds(now);
@@ -263,7 +333,7 @@ public final class Feeds implements AutoCloseable {
                 opened.push(feed.source());
             }
             keeper.start();
-            now.wake(feeds.keySet(), null); // a new version of the application may do better with what fails
+            now.wake(feeds.keySet(), null);
             dispatcher.start(config.readInBackground);
         } catch (RuntimeException | Error e) {
             close();
@@ -296,9 +366,7 @@ public final class Feeds implements AutoCloseable {
     }
 
     /**
-     * Reads everything that is due, on all feeds, and returns when it has been read to its end or has failed, which
-     * {@link FeedAdmin#statuses()} tells. For tests and scheduled jobs, with
-     * {@link Builder#readInBackground(boolean) readInBackground(false)}.
+     * Reads everything that is due, on all feeds, and returns when it has been read to its end or has failed.
      */
     public void readDue() throws InterruptedException {
         running().dispatcher().readDue(feeds.keySet());
@@ -310,11 +378,7 @@ public final class Feeds implements AutoCloseable {
     }
 
     /**
-     * Test support: returns every feed to where a first start leaves it. Deletes all partitions with their cursors, replays,
-     * history, deduplication keys and pause flags, and every published feed's events, and then registers the feeds again. For
-     * tests that share a database; never for a live system.
-     *
-     * @throws IllegalStateException if the feeds have not started
+     * Test support: returns every feed to where a first start leaves it.
      */
     public void resetForTests() {
         Running now = running();
@@ -323,10 +387,6 @@ public final class Feeds implements AutoCloseable {
         pollNow();
     }
 
-    /**
-     * Stops reading. Pages that are being handled may finish, for as long as {@link Builder#shutdownTimeout} says, and other
-     * nodes read on from there at once. The {@link DataSource} is left open.
-     */
     @Override
     public synchronized void close() {
         Running now = running;
@@ -343,6 +403,8 @@ public final class Feeds implements AutoCloseable {
         }
     }
 
+    private record RegisteredSpec(FeedSpec<?> spec, @Nullable Class<?> definitionType) {}
+
     public static final class Builder {
         private static final Duration SHORTEST_LEASE = Duration.ofMillis(300);
 
@@ -352,38 +414,34 @@ public final class Feeds implements AutoCloseable {
         private Duration lease = Duration.ofSeconds(30);
         private Duration shutdownTimeout = Duration.ofSeconds(30);
         private EventCodecs codecs = EventCodecs.PLAIN;
+        private UpcasterRegistry upcasters = UpcasterRegistry.empty();
         private TransactionBinding transactions = TransactionBinding.NONE;
         private Supplier<Map<String, String>> eventHeaders = Map::of;
         private final Map<Class<?>, Function<FeedContext, ?>> contexts = new HashMap<>();
         private Supplier<Duration> clockOffset = () -> Duration.ZERO;
-        private final List<FeedHandler<?>> handlers = new ArrayList<>();
+        private final List<RegisteredSpec> specs = new ArrayList<>();
         private final List<FeedPublication<?>> publications = new ArrayList<>();
         private final List<FeedObserver> observers = new ArrayList<>();
         private final Map<String, Consumer<FeedOptions.Builder>> overrides = new LinkedHashMap<>();
         private Consumer<FeedOptions.Builder> defaults = _ -> {};
         private Duration keeperInterval = Duration.ofMinutes(1);
         private boolean readInBackground = true;
+        private WakeMode wakeMode = WakeMode.POLL_ONLY;
 
         private Builder(DataSource dataSource) {
             this.dataSource = dataSource;
         }
 
-        /** The schema for the tables (default {@value FeedSchema#DEFAULT_NAME}). */
         public Builder schema(String schema) {
             this.schema = FeedSchema.checkName(schema);
             return this;
         }
 
-        /** Whether {@link Feeds#start()} creates and updates the tables (default true), or only checks them. */
         public Builder migrateSchema(boolean migrateSchema) {
             this.migrateSchema = migrateSchema;
             return this;
         }
 
-        /**
-         * How long a partition stays with a node that has died before another reads it (default 30 s). A node that lives renews
-         * it, so a page may take longer. A short one makes a node that is only slow lose its partitions.
-         */
         public Builder lease(Duration lease) {
             if (lease.compareTo(SHORTEST_LEASE) < 0) {
                 throw new IllegalArgumentException("lease must be >= " + SHORTEST_LEASE + ", not " + lease);
@@ -392,7 +450,6 @@ public final class Feeds implements AutoCloseable {
             return this;
         }
 
-        /** How long {@link Feeds#close()} lets pages finish before it interrupts their handlers (default 30 s). */
         public Builder shutdownTimeout(Duration shutdownTimeout) {
             if (shutdownTimeout.isNegative()) {
                 throw new IllegalArgumentException("shutdownTimeout must be >= 0, not " + shutdownTimeout);
@@ -401,86 +458,93 @@ public final class Feeds implements AutoCloseable {
             return this;
         }
 
-        /**
-         * How the events of {@linkplain #publish published feeds} are stored (default {@link EventCodecs#PLAIN}, which only
-         * takes strings and bytes). Use {@code new JacksonEventCodecs()} for JSON.
-         */
         public Builder codecs(EventCodecs codecs) {
             this.codecs = Objects.requireNonNull(codecs, "codecs");
             return this;
         }
 
-        /** Which transaction events are appended in when none is given (default {@link TransactionBinding#NONE}). */
+        /** Registers schema-evolution {@link UpcasterRegistry} applied before decoding published events. */
+        public Builder upcasters(UpcasterRegistry upcasters) {
+            this.upcasters = Objects.requireNonNull(upcasters, "upcasters");
+            return this;
+        }
+
         public Builder transactions(TransactionBinding transactions) {
             this.transactions = Objects.requireNonNull(transactions, "transactions");
             return this;
         }
 
-        /**
-         * Gives every event of {@linkplain #publish published feeds} these headers, so that the code that appends needn't know of
-         * them. Asked for each time events are appended, on the thread that does it, such as for the {@code traceparent} of the
-         * current trace. If it throws, so does the append. See {@link PublishedFeed#withHeaders}.
-         */
         public Builder eventHeaders(Supplier<Map<String, String>> eventHeaders) {
             this.eventHeaders = Objects.requireNonNull(eventHeaders, "eventHeaders");
             return this;
         }
 
-        /**
-         * Lets handlers use something of another library in the transaction of a page, as {@code ctx.get(type)}. What
-         * {@code maker} returns can write with {@link FeedContext#beforeCommit} and {@link FeedContext#afterCommit}.
-         */
         public <T> Builder context(Class<T> type, Function<FeedContext, ? extends T> maker) {
             contexts.put(Objects.requireNonNull(type, "type"), Objects.requireNonNull(maker, "maker"));
             return this;
         }
 
-        /** Test support: moves the clock that says when something is due. */
         public Builder clockOffset(Supplier<Duration> clockOffset) {
             this.clockOffset = Objects.requireNonNull(clockOffset, "clockOffset");
             return this;
         }
 
-        public Builder handler(FeedHandler<?> handler) {
-            handlers.add(Objects.requireNonNull(handler, "handler"));
+        /** Registers a declarative {@link FeedSpec}. */
+        public Builder spec(FeedSpec<?> spec) {
+            specs.add(new RegisteredSpec(Objects.requireNonNull(spec, "spec"), null));
             return this;
         }
 
-        public Builder handlers(Collection<? extends FeedHandler<?>> handlers) {
-            handlers.forEach(this::handler);
+        /** Registers multiple declarative {@link FeedSpec}s. */
+        public Builder specs(Collection<? extends FeedSpec<?>> specs) {
+            specs.forEach(this::spec);
             return this;
         }
 
-        /** Publishes a feed of this application; see {@link FeedPublication}. */
+        /** Registers a class-based {@link FeedDefinition}. */
+        public Builder definition(FeedDefinition<?> definition) {
+            Objects.requireNonNull(definition, "definition");
+            specs.add(new RegisteredSpec(Objects.requireNonNull(definition.spec(), "FeedDefinition.spec() returned null"),
+                definition.getClass()));
+            return this;
+        }
+
+        /** Registers multiple class-based {@link FeedDefinition}s. */
+        public Builder definitions(Collection<? extends FeedDefinition<?>> definitions) {
+            definitions.forEach(this::definition);
+            return this;
+        }
+
         public Builder publish(FeedPublication<?> publication) {
             publications.add(Objects.requireNonNull(publication, "publication"));
             return this;
         }
 
-        /** Sets options of every feed, before each handler's {@link FeedHandler#configure}. */
         public Builder defaultFeedOptions(Consumer<FeedOptions.Builder> customizer) {
             this.defaults = defaults.andThen(customizer);
             return this;
         }
 
-        /** Sets options of one feed, after its {@link FeedHandler#configure}. */
-        public Builder overrideFeedOptions(Class<? extends FeedHandler<?>> feedClass, Consumer<FeedOptions.Builder> override) {
-            return overrideFeedOptions(Feed.resolveName(feedClass), override);
+        public Builder overrideFeedOptions(Class<? extends FeedDefinition<?>> definitionClass, Consumer<FeedOptions.Builder> override) {
+            return overrideFeedOptions(Feed.resolveName(definitionClass), override);
         }
 
-        /** Sets options of one feed, after its {@link FeedHandler#configure}. */
         public Builder overrideFeedOptions(String feedName, Consumer<FeedOptions.Builder> override) {
             overrides.merge(feedName, override, Consumer::andThen);
             return this;
         }
 
-        /** Whether feeds are read all the time (default true), or only by {@link Feeds#readDue()}. */
         public Builder readInBackground(boolean readInBackground) {
             this.readInBackground = readInBackground;
             return this;
         }
 
-        /** How often to look for new partitions and delete what is old (default 1 minute). */
+        /** Configures cross-node wakeup strategy (default {@link WakeMode#AUTO_LISTEN}). */
+        public Builder wakeMode(WakeMode wakeMode) {
+            this.wakeMode = Objects.requireNonNull(wakeMode, "wakeMode");
+            return this;
+        }
+
         public Builder keeperInterval(Duration keeperInterval) {
             if (!keeperInterval.isPositive()) {
                 throw new IllegalArgumentException("keeperInterval must be > 0");
@@ -489,7 +553,6 @@ public final class Feeds implements AutoCloseable {
             return this;
         }
 
-        /** Registers a {@link FeedObserver} told of every page read. */
         public Builder observer(FeedObserver observer) {
             observers.add(Objects.requireNonNull(observer, "observer"));
             return this;

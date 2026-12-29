@@ -14,10 +14,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
+import io.github.khopland.tidemark.Entry;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.source.FeedSource;
@@ -214,7 +214,7 @@ final class FailoverTest {
     @Test
     void aNodeThatStopsGivesBackWhatItInterrupts() throws Exception {
         Copy stuck = new Copy("stuck", source);
-        Feeds first = tester.node(feeds -> feeds.handler(stuck).lease(LEASE).shutdownTimeout(Duration.ZERO));
+        Feeds first = tester.node(feeds -> feeds.definition(stuck).lease(LEASE).shutdownTimeout(Duration.ZERO));
         Feeds second = node(new Copy("other", source), LEASE);
         append(1, 1);
         stuck.blockNext();
@@ -249,11 +249,11 @@ final class FailoverTest {
     // -------------------------------------------------------------------------
 
     private Feeds node(Copy handler, Duration lease) {
-        return tester.node(feeds -> feeds.handler(handler).lease(lease));
+        return tester.node(feeds -> feeds.definition(handler).lease(lease));
     }
 
     private Feeds node(FlakyDataSource network, Copy handler, Duration lease) {
-        return tester.node(network, feeds -> feeds.handler(handler).lease(lease).shutdownTimeout(Duration.ofSeconds(5)));
+        return tester.node(network, feeds -> feeds.definition(handler).lease(lease).shutdownTimeout(Duration.ofSeconds(5)));
     }
 
     private Thread read(Feeds node) {
@@ -297,7 +297,7 @@ final class FailoverTest {
 
     /** Copies entries to a table, and may stop halfway. */
     @FeedName("copy")
-    private static final class Copy implements FeedHandler<String> {
+    private static final class Copy implements FeedDefinition<String> {
         private final String node;
         private final FeedSource source;
         private final AtomicBoolean interrupted = new AtomicBoolean();
@@ -325,31 +325,27 @@ final class FailoverTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofMillis(1));
-        }
-
-        @Override
-        public void onPage(List<String> entries, FeedContext ctx) throws Exception {
-            try {
-                Connection conn = ctx.connection();
-                insert(conn, entries.subList(0, 1));
-                blocked.countDown();
-                go.await();
-                insert(conn, entries.subList(1, entries.size()));
-                ctx.afterCommit(() -> committed.addAll(entries));
-            } catch (InterruptedException e) {
-                interrupted.set(true);
-                throw e;
-            } catch (SQLException e) {
-                failed.set(true);
-                throw e;
-            }
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(Copy.class)
+                .<String>fromSource(source)
+                .options(o -> o.pollInterval(Duration.ofMillis(1)))
+                .forEachPage((entries, ctx) -> {
+                    try {
+                        List<String> values = entries.stream().map(Entry::value).toList();
+                        Connection conn = ctx.connection();
+                        insert(conn, values.subList(0, 1));
+                        blocked.countDown();
+                        go.await();
+                        insert(conn, values.subList(1, values.size()));
+                        ctx.afterCommit(() -> committed.addAll(values));
+                    } catch (InterruptedException e) {
+                        interrupted.set(true);
+                        throw e;
+                    } catch (SQLException e) {
+                        failed.set(true);
+                        throw e;
+                    }
+                });
         }
 
         private void insert(Connection conn, List<String> entries) throws SQLException {

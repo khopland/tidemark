@@ -12,16 +12,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import com.sun.net.httpserver.HttpServer;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.source.CursorCodec;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.sql.JdbcFeedSource;
-import io.github.khopland.tidemark.sql.JdbcRow;
 import io.github.khopland.tidemark.web.HttpApiSource;
 
 import org.junit.jupiter.api.AfterEach;
@@ -97,63 +92,19 @@ final class SqlAndHttpApiFeedTest {
         List<String> sqlSeen = new CopyOnWriteArrayList<>();
         List<String> apiSeen = new CopyOnWriteArrayList<>();
 
-        try (Feeds feeds = tester.node(b -> b.handler(new LegacySqlFeed(sqlSource, sqlSeen)).handler(new PartnerApiFeed(apiSource, apiSeen)))) {
+        try (Feeds feeds = tester.node(b -> b
+                .spec(FeedSpec.named("legacy-sql")
+                    .from(sqlSource)
+                    .options(o -> o.pageSize(2).pollInterval(Duration.ofSeconds(30)))
+                    .forEach((entry, _) -> sqlSeen.add(entry.value().value())))
+                .spec(FeedSpec.named("partner-api")
+                    .from(apiSource)
+                    .options(o -> o.pollInterval(Duration.ofSeconds(30)))
+                    .forEach((entry, _) -> apiSeen.add(entry.value()))))) {
             tester.read(feeds);
             assertThat(sqlSeen).containsExactly("row-1", "row-2", "row-3");
             assertThat(apiSeen).containsExactly("1:alpha", "2:beta");
             assertThat(feeds.feed("legacy-sql").status().partitions().getFirst().lag()).isZero();
-        }
-    }
-
-    @FeedName("legacy-sql")
-    private static final class LegacySqlFeed implements FeedHandler<JdbcRow<String>> {
-        private final JdbcFeedSource<String> source;
-        private final List<String> seen;
-
-        LegacySqlFeed(JdbcFeedSource<String> source, List<String> seen) {
-            this.source = source;
-            this.seen = seen;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onEntry(JdbcRow<String> row, FeedContext ctx) {
-            seen.add(row.value());
-        }
-    }
-
-    @FeedName("partner-api")
-    private static final class PartnerApiFeed implements FeedHandler<String> {
-        private final HttpApiSource<String, Long> source;
-        private final List<String> seen;
-
-        PartnerApiFeed(HttpApiSource<String, Long> source, List<String> seen) {
-            this.source = source;
-            this.seen = seen;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            seen.add(entry);
         }
     }
 }

@@ -9,7 +9,8 @@ import java.util.function.Consumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.tidemark.FeedClient;
-import io.github.khopland.tidemark.FeedHandler;
+import io.github.khopland.tidemark.FeedDefinition;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 
 import org.jspecify.annotations.Nullable;
@@ -46,16 +47,30 @@ public final class FeedTester implements BeforeEachCallback, AfterEachCallback, 
         this.configuration = configuration;
     }
 
+    /** Starts an empty {@link Feeds} instance before each test. */
+    public static FeedTester of() {
+        return of(_ -> {});
+    }
+
     /** Starts feeds before each test. */
     public static FeedTester of(Consumer<Feeds.Builder> configuration) {
         return new FeedTester(Objects.requireNonNull(configuration, "configuration"));
     }
 
-    /** Starts the feeds of these handlers before each test. */
-    public static FeedTester of(FeedHandler<?>... handlers) {
+    /** Starts the feeds of these specs before each test. */
+    public static FeedTester of(FeedSpec<?>... specs) {
         return of(builder -> {
-            for (FeedHandler<?> handler : handlers) {
-                builder.handler(handler);
+            for (FeedSpec<?> spec : specs) {
+                builder.spec(spec);
+            }
+        });
+    }
+
+    /** Starts the feeds of these definitions before each test. */
+    public static FeedTester of(FeedDefinition<?>... definitions) {
+        return of(builder -> {
+            for (FeedDefinition<?> definition : definitions) {
+                builder.definition(definition);
             }
         });
     }

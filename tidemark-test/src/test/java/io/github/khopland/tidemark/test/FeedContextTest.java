@@ -8,11 +8,8 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.PoisonPolicy;
-import io.github.khopland.tidemark.source.FeedSource;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,7 +42,7 @@ final class FeedContextTest {
     private final List<String> after = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(feeds -> feeds.handler(new Entries()).context(Outbox.class, Outbox::new));
+    final FeedTester tester = FeedTester.of(feeds -> feeds.spec(entriesSpec()).context(Outbox.class, Outbox::new));
 
     @BeforeEach
     void createTable() throws Exception {
@@ -99,35 +96,23 @@ final class FeedContextTest {
         }
     }
 
-    @FeedName("entries")
-    private final class Entries implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofHours(1)).poisonPolicy(PoisonPolicy.DEAD_LETTER);
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.get(Outbox.class).add(entry);
-            ctx.afterCommit(() -> {
-                if (entry.equals("throws later")) {
-                    throw new IllegalStateException("too late");
+    private FeedSpec<String> entriesSpec() {
+        return FeedSpec.named("entries")
+            .from(source)
+            .options(options -> options.pollInterval(Duration.ofHours(1)).poisonPolicy(PoisonPolicy.DEAD_LETTER))
+            .forEach((entry, ctx) -> {
+                String value = entry.value();
+                ctx.get(Outbox.class).add(value);
+                ctx.afterCommit(() -> {
+                    if (value.equals("throws later")) {
+                        throw new IllegalStateException("too late");
+                    }
+                    after.add(value);
+                });
+                if (value.equals("bad")) {
+                    throw new IllegalArgumentException("bad");
                 }
-                after.add(entry);
-            });
-            if (entry.equals("bad")) {
-                throw new IllegalArgumentException("bad");
-            }
-        }
-
-        @Override
-        public void onDeadLetter(String entry, Exception error, FeedContext ctx) {
-            ctx.get(Outbox.class).add("rejected " + entry);
-        }
+            })
+            .onDeadLetter((entry, _, ctx) -> ctx.get(Outbox.class).add("rejected " + entry.value()));
     }
 }

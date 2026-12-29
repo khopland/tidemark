@@ -6,10 +6,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.PoisonPolicy;
@@ -18,7 +15,6 @@ import io.github.khopland.tidemark.ReplayStatus;
 import io.github.khopland.tidemark.source.Bounded;
 import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.CursorSource;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.source.Lag;
 import io.github.khopland.tidemark.source.Page;
 
@@ -42,12 +38,29 @@ final class FeedsRobustnessTest {
     @RegisterExtension
     final FeedTester tester = FeedTester.of(feeds -> feeds
         .keeperInterval(Duration.ofMillis(25))
-        .handler(new IdleFeed(idleSource))
-        .handler(new MultiFeed(multiSource))
-        .handler(new ReplayableFeed(replaySource))
-        .handler(new UnreachableFeed(unreachable))
-        .handler(new HookedFeed(hooked))
-        .handler(new BrokenFeed(brokenSource, broken)));
+        .spec(FeedSpec.named("idle").from(idleSource)
+            .options(o -> o.pollInterval(Duration.ofHours(1)))
+            .forEach((entry, ctx) -> ctx.afterCommit(() -> received.add(entry.value()))))
+        .spec(FeedSpec.named("multi").from(multiSource)
+            .options(o -> o.pollInterval(Duration.ofSeconds(10)))
+            .forEach((entry, ctx) -> ctx.afterCommit(() -> received.add(entry.value()))))
+        .spec(FeedSpec.named("replayable").from(replaySource)
+            .options(o -> o.pageSize(10).pollInterval(Duration.ofSeconds(10)))
+            .forEach((entry, ctx) -> ctx.afterCommit(() -> received.add(entry.value()))))
+        .spec(FeedSpec.named("unreachable").from(unreachable)
+            .options(o -> o.pollInterval(Duration.ofSeconds(10)))
+            .forEach((entry, ctx) -> ctx.afterCommit(() -> received.add(entry.value()))))
+        .spec(FeedSpec.named("hooked").from(hooked)
+            .options(o -> o.pollInterval(Duration.ofSeconds(10)))
+            .forEach((entry, ctx) -> ctx.afterCommit(() -> received.add(entry.value()))))
+        .spec(FeedSpec.named("broken").from(brokenSource)
+            .options(o -> o.pollInterval(Duration.ofSeconds(10)))
+            .forEach((entry, ctx) -> {
+                if (broken.get()) {
+                    throw new IllegalStateException("decoder boom");
+                }
+                ctx.afterCommit(() -> received.add(entry.value()));
+            })));
 
     @Test
     void theKeeperDoesNotPullTheNextPollForward() throws Exception {
@@ -228,182 +241,13 @@ final class FeedsRobustnessTest {
 
     @Test
     void cursorFeedsAllowDeadLetterAndSkipFailing() {
-        try (Feeds node = tester.node(feeds -> feeds.handler(new DeadLetterCursorFeed()))) {
+        try (Feeds node = tester.node(feeds -> feeds.spec(FeedSpec.named("c").from(MemoryFeed.<String>of())
+            .options(o -> o.poisonPolicy(PoisonPolicy.DEAD_LETTER))
+            .forEach((entry, ctx) -> ctx.afterCommit(() -> received.add(entry.value())))))) {
             assertThat(node.feeds()).hasSize(1);
         }
         tester.feed("idle").skipFailing();
         assertThat(tester.feed("idle").status().partitions()).isNotEmpty();
-    }
-
-    // -------------------------------------------------------------------------
-    // Feed handlers
-    // -------------------------------------------------------------------------
-
-    @FeedName("idle")
-    private final class IdleFeed implements FeedHandler<String> {
-        private final MemoryFeed<String> source;
-
-        IdleFeed(MemoryFeed<String> source) {
-            this.source = source;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofHours(1));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.afterCommit(() -> received.add(entry));
-        }
-    }
-
-    @FeedName("multi")
-    private final class MultiFeed implements FeedHandler<String> {
-        private final MemoryFeed<String> source;
-
-        MultiFeed(MemoryFeed<String> source) {
-            this.source = source;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.afterCommit(() -> received.add(entry));
-        }
-    }
-
-    @FeedName("replayable")
-    private final class ReplayableFeed implements FeedHandler<String> {
-        private final SlowLogSource source;
-
-        ReplayableFeed(SlowLogSource source) {
-            this.source = source;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(10).pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.afterCommit(() -> received.add(entry));
-        }
-    }
-
-    @FeedName("unreachable")
-    private final class UnreachableFeed implements FeedHandler<String> {
-        private final UnreachableSource source;
-
-        UnreachableFeed(UnreachableSource source) {
-            this.source = source;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.afterCommit(() -> received.add(entry));
-        }
-    }
-
-    @FeedName("hooked")
-    private final class HookedFeed implements FeedHandler<String> {
-        private final HookedSource source;
-
-        HookedFeed(HookedSource source) {
-            this.source = source;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.afterCommit(() -> received.add(entry));
-        }
-    }
-
-    @FeedName("broken")
-    private final class BrokenFeed implements FeedHandler<String> {
-        private final MemoryFeed<String> source;
-        private final AtomicBoolean broken;
-
-        BrokenFeed(MemoryFeed<String> source, AtomicBoolean broken) {
-            this.source = source;
-            this.broken = broken;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            if (broken.get()) {
-                throw new IllegalStateException("decoder boom");
-            }
-            ctx.afterCommit(() -> received.add(entry));
-        }
-    }
-
-    @FeedName("c")
-    private final class DeadLetterCursorFeed implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return MemoryFeed.<String>of();
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.poisonPolicy(PoisonPolicy.DEAD_LETTER);
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.afterCommit(() -> received.add(entry));
-        }
     }
 
     /** A log that can answer with empty reads for a while, as a Kafka consumer's first fetch can. */

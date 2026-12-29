@@ -15,17 +15,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.tidemark.DedupScope;
-import io.github.khopland.tidemark.FeedContext;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedDirection;
 import io.github.khopland.tidemark.FeedEvent;
 import io.github.khopland.tidemark.FeedFormat;
-import io.github.khopland.tidemark.FeedHandler;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedObserver;
-import io.github.khopland.tidemark.FeedOptions;
 import io.github.khopland.tidemark.FeedPage;
 import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedResponse;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.PeekPage;
@@ -69,7 +68,7 @@ final class FeedImprovementsTest {
             tester.dataSource(), "rev_events", "id", rs -> rs.getString("payload"));
         List<String> seen = new CopyOnWriteArrayList<>();
 
-        try (Feeds feeds = tester.node(b -> b.readInBackground(true).handler(new JdbcRevFeed(sqlSource, seen)))) {
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true).definition(new JdbcRevFeed(sqlSource, seen)))) {
             waitUntil(() -> feeds.feed("jdbc-rev").status().partitions().stream().anyMatch(PartitionStatus::initialScanDone));
             // Backward pass includes the newest row (5:e) down to 1:a in reverse order
             assertThat(seen).containsExactly("5:e", "4:d", "3:c", "2:b", "1:a");
@@ -118,7 +117,7 @@ final class FeedImprovementsTest {
         List<String> processed = new CopyOnWriteArrayList<>();
         AtomicInteger filterPageCalls = new AtomicInteger();
 
-        try (Feeds feeds = tester.node(b -> b.readInBackground(true).handler(new RunDedupFeed(source, processed, filterPageCalls)))) {
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true).definition(new RunDedupFeed(source, processed, filterPageCalls)))) {
             waitUntil(() -> feeds.feed("run-dedup").status().partitions().stream().anyMatch(PartitionStatus::initialScanDone));
             // Backward pass across 3 pages of 2: p1:6 and p2:5 kept, older p1:3, p2:2, p1:1 deduplicated
             assertThat(processed).containsExactly("p1:6", "p2:5");
@@ -166,8 +165,8 @@ final class FeedImprovementsTest {
         List<String> skippedDlq = new CopyOnWriteArrayList<>();
 
         try (Feeds feeds = tester.node(b -> b.readInBackground(true)
-            .handler(new CursorDlqFeed(dlqSource, handled, dlqOut))
-            .handler(new CursorSkipFeed(skipSource, skippedHandled, skippedDlq)))) {
+            .definition(new CursorDlqFeed(dlqSource, handled, dlqOut))
+            .definition(new CursorSkipFeed(skipSource, skippedHandled, skippedDlq)))) {
             waitUntil(() -> handled.size() == 2 && dlqOut.size() == 1);
             assertThat(handled).containsExactlyInAnyOrder("ok1", "ok2");
             assertThat(dlqOut).containsExactly("poison:bad payload");
@@ -217,8 +216,8 @@ final class FeedImprovementsTest {
 
         try (Feeds feeds = tester.node(b -> b.readInBackground(true)
             .observer(observer)
-            .handler(new AutoStopFeed(source, attempts)))) {
-            waitUntil(() -> feeds.feed("auto-stop").status().partitions().stream().anyMatch(PartitionStatus::partitionPaused)
+            .definition(new AutoStopFeed(source, attempts)))) {
+            waitUntil(() -> feeds.feed("auto-stop").status().partitions().stream().anyMatch(p -> p.partitionPaused() && p.failures() == 2)
                 && outcomes.contains(FeedObserver.PollOutcome.STOPPED));
             PartitionStatus st = feeds.feed("auto-stop").status().partitions().getFirst();
             assertThat(st.partitionPaused()).isTrue();
@@ -315,7 +314,7 @@ final class FeedImprovementsTest {
     interface SeqEvents extends PublishedFeed<String> {}
 
     @FeedName("jdbc-rev")
-    private final class JdbcRevFeed implements FeedHandler<JdbcRow<String>> {
+    private final class JdbcRevFeed implements FeedDefinition<JdbcRow<String>> {
         private final JdbcFeedSource<String> source;
         private final List<String> seen;
 
@@ -325,28 +324,17 @@ final class FeedImprovementsTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD_THEN_FORWARD;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(1));
-        }
-
-        @Override
-        public void onEntry(JdbcRow<String> row, FeedContext ctx) {
-            seen.add(row.cursor() + ":" + row.value());
+        public FeedSpec<JdbcRow<String>> spec() {
+            return FeedSpec.of(JdbcRevFeed.class)
+                .from(source)
+                .direction(FeedDirection.BACKWARD_THEN_FORWARD)
+                .options(options -> options.pageSize(2).pollInterval(Duration.ofSeconds(1)))
+                .forEach((entry, _) -> seen.add(entry.value().cursor() + ":" + entry.value().value()));
         }
     }
 
     @FeedName("run-dedup")
-    private final class RunDedupFeed implements FeedHandler<String> {
+    private final class RunDedupFeed implements FeedDefinition<String> {
         private final MemoryFeed<String> source;
         private final List<String> processed;
         private final AtomicInteger filterPageCalls;
@@ -358,40 +346,23 @@ final class FeedImprovementsTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD_THEN_FORWARD;
-        }
-
-        @Override
-        public String dedupKey(String entry) {
-            return entry.substring(0, entry.indexOf(':'));
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(1)).dedupScope(DedupScope.RUN);
-        }
-
-        @Override
-        public List<String> filterPage(List<String> entries) {
-            filterPageCalls.incrementAndGet();
-            Set<String> blocked = Set.of("skip:4");
-            return entries.stream().filter(e -> !blocked.contains(e)).toList();
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            processed.add(entry);
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(RunDedupFeed.class)
+                .from(source)
+                .direction(FeedDirection.BACKWARD_THEN_FORWARD)
+                .dedupBy(entry -> entry.value().substring(0, entry.value().indexOf(':')))
+                .filterPage(entries -> {
+                    filterPageCalls.incrementAndGet();
+                    Set<String> blocked = Set.of("skip:4");
+                    return entries.stream().filter(e -> !blocked.contains(e.value())).toList();
+                })
+                .options(options -> options.pageSize(2).pollInterval(Duration.ofSeconds(1)).dedupScope(DedupScope.RUN))
+                .forEach((entry, _) -> processed.add(entry.value()));
         }
     }
 
     @FeedName("cursor-dlq")
-    private final class CursorDlqFeed implements FeedHandler<String> {
+    private final class CursorDlqFeed implements FeedDefinition<String> {
         private final MemoryFeed<String> source;
         private final List<String> handled;
         private final List<String> dlqOut;
@@ -403,32 +374,24 @@ final class FeedImprovementsTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.poisonPolicy(PoisonPolicy.DEAD_LETTER).pollInterval(Duration.ofSeconds(1));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            if (entry.equals("poison")) {
-                ctx.afterCommit(() -> handled.add("should-rollback"));
-                throw new IllegalArgumentException("bad payload");
-            }
-            ctx.afterCommit(() -> handled.add(entry));
-        }
-
-        @Override
-        public void onDeadLetter(String entry, Exception failure, FeedContext ctx) {
-            ctx.afterCommit(() -> dlqOut.add(entry + ":" + failure.getMessage()));
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(CursorDlqFeed.class)
+                .from(source)
+                .options(options -> options.poisonPolicy(PoisonPolicy.DEAD_LETTER).pollInterval(Duration.ofSeconds(1)))
+                .forEach((entry, ctx) -> {
+                    if (entry.value().equals("poison")) {
+                        ctx.afterCommit(() -> handled.add("should-rollback"));
+                        throw new IllegalArgumentException("bad payload");
+                    }
+                    ctx.afterCommit(() -> handled.add(entry.value()));
+                })
+                .onDeadLetter((entry, failure, ctx) ->
+                    ctx.afterCommit(() -> dlqOut.add(entry.value() + ":" + failure.getMessage())));
         }
     }
 
     @FeedName("cursor-skip")
-    private final class CursorSkipFeed implements FeedHandler<String> {
+    private final class CursorSkipFeed implements FeedDefinition<String> {
         private final MemoryFeed<String> source;
         private final List<String> skippedHandled;
         private final List<String> skippedDlq;
@@ -440,31 +403,23 @@ final class FeedImprovementsTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.poisonPolicy(PoisonPolicy.HALT).pollInterval(Duration.ofSeconds(1));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            if (entry.equals("bad")) {
-                throw new IllegalStateException("stuck here");
-            }
-            ctx.afterCommit(() -> skippedHandled.add(entry));
-        }
-
-        @Override
-        public void onDeadLetter(String entry, Exception failure, FeedContext ctx) {
-            ctx.afterCommit(() -> skippedDlq.add(entry));
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(CursorSkipFeed.class)
+                .from(source)
+                .options(options -> options.poisonPolicy(PoisonPolicy.HALT).pollInterval(Duration.ofSeconds(1)))
+                .forEach((entry, ctx) -> {
+                    if (entry.value().equals("bad")) {
+                        throw new IllegalStateException("stuck here");
+                    }
+                    ctx.afterCommit(() -> skippedHandled.add(entry.value()));
+                })
+                .onDeadLetter((entry, _, ctx) ->
+                    ctx.afterCommit(() -> skippedDlq.add(entry.value())));
         }
     }
 
     @FeedName("auto-stop")
-    private final class AutoStopFeed implements FeedHandler<String> {
+    private final class AutoStopFeed implements FeedDefinition<String> {
         private final MemoryFeed<String> source;
         private final AtomicInteger attempts;
 
@@ -474,20 +429,15 @@ final class FeedImprovementsTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.maxConsecutiveFailures(2)
-                .retryBackoff(Duration.ofMillis(10), Duration.ofMillis(10));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            attempts.incrementAndGet();
-            throw new IllegalStateException("fatal");
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(AutoStopFeed.class)
+                .from(source)
+                .options(options -> options.maxConsecutiveFailures(2)
+                    .retryBackoff(Duration.ofMillis(10), Duration.ofMillis(10)))
+                .forEach((_, _) -> {
+                    attempts.incrementAndGet();
+                    throw new IllegalStateException("fatal");
+                });
         }
     }
 }

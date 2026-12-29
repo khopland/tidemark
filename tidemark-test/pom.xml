@@ -82,6 +82,11 @@
       <scope>test</scope>
     </dependency>
     <dependency>
+      <groupId>io.github.khopland.tidemark</groupId>
+      <artifactId>tidemark-studio</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
       <scope>test</scope>
