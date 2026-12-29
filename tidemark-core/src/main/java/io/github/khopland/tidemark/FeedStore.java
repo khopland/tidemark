@@ -76,6 +76,11 @@ final class FeedStore {
     private static final Sql EVENT_AT = sql("event_at");
     private static final Sql EVENTS_BEHIND = sql("events_behind");
     private static final Sql EVENT_TRIM = sql("event_trim");
+    private static final Sql RATE_LIMIT_TAKE = sql("rate_limit_take");
+    private static final Sql SHADOW_DIFF_PUT = sql("shadow_diff_put");
+    private static final Sql SHADOW_DIFFS = sql("shadow_diffs");
+    private static final Sql SHADOW_DIFF_CLEAR = sql("shadow_diff_clear");
+    private static final Sql NOTIFY_WAKE = sql("notify_wake");
 
     private final Db db;
 
@@ -517,5 +522,56 @@ final class FeedStore {
 
     private long number(Db.Call call) {
         return db.auto("read a published feed", conn -> Objects.requireNonNullElse(call.one(conn, rs -> rs.getLong(1)), 0L));
+    }
+
+    // -------------------------------------------------------------------------
+    // Cluster rate limits, shadow diffs & LISTEN/NOTIFY wakeups
+    // -------------------------------------------------------------------------
+
+    record RateLimitDecision(boolean allowed, Duration retryAfter) {}
+
+    /** Atomically attempts to acquire 1 permit from the feed's Postgres token bucket. */
+    RateLimitDecision takeRateLimit(String feed, FeedSpec.RateLimit limit) {
+        long capacityMilli = Math.max(1_000L, (long) limit.permits() * 1_000L);
+        double perSec = (double) limit.permits() / (limit.period().toNanos() / 1_000_000_000.0);
+        long ratePerSecMilli = Math.max(1L, Math.round(perSec * 1_000.0));
+        return db.auto("check rate limit for " + feed, conn -> {
+            RateLimitDecision decision = db.sql(RATE_LIMIT_TAKE)
+                .set("feed", feed)
+                .set("capacity_milli", capacityMilli)
+                .set("rate_per_sec_milli", ratePerSecMilli)
+                .one(conn, rs -> new RateLimitDecision(rs.getBoolean("allowed"), Duration.ofMillis(rs.getLong("retry_after_ms"))));
+            return decision != null ? decision : new RateLimitDecision(true, Duration.ZERO);
+        });
+    }
+
+    void putShadowDiff(
+        String shadow, String baseline, String partition, @Nullable String cursor,
+        String baselineHash, String shadowHash, @Nullable String detail
+    ) {
+        update("record shadow diff for " + shadow, db.sql(SHADOW_DIFF_PUT)
+            .set("shadow", shadow).set("baseline", baseline).set("partition", partition)
+            .set("cursor", cursor).set("baseline_hash", baselineHash).set("shadow_hash", shadowHash).set("detail", detail));
+    }
+
+    List<ShadowDiff> shadowDiffs(String shadow, int limit) {
+        return db.auto("read shadow diffs for " + shadow, conn -> db.sql(SHADOW_DIFFS)
+            .set("shadow", shadow).set("limit", limit)
+            .list(conn, rs -> new ShadowDiff(
+                rs.getLong("id"), rs.getString("shadow_feed"), rs.getString("baseline_feed"),
+                rs.getString("partition_name"), rs.getString("cursor_value"),
+                rs.getString("baseline_hash"), rs.getString("shadow_hash"),
+                rs.getString("detail"), Db.time(rs, "detected_at"))));
+    }
+
+    void clearShadowDiffs(String shadow) {
+        update("clear shadow diffs for " + shadow, db.sql(SHADOW_DIFF_CLEAR).set("shadow", shadow));
+    }
+
+    void notifyWake(String channel, String payload) {
+        db.auto("notify wake on " + channel, conn -> {
+            db.sql(NOTIFY_WAKE).set("channel", channel).set("payload", payload).one(conn, _ -> Boolean.TRUE);
+            return null;
+        });
     }
 }

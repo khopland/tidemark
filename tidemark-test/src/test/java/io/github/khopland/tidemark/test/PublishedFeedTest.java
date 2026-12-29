@@ -18,12 +18,11 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 
-import io.github.khopland.tidemark.FeedContext;
 import io.github.khopland.tidemark.FeedEvent;
 import io.github.khopland.tidemark.FeedException;
-import io.github.khopland.tidemark.FeedHandler;
 import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedSink;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.Position;
@@ -99,7 +98,7 @@ final class PublishedFeedTest {
             .to("new", onlyNew, StartAt.LATEST)
             .retention(Duration.ofDays(1)))
         .overrideFeedOptions(RELAY_A, o -> o.pageSize(2))
-        .handler(new InboundFeed()));
+        .spec(inboundFeed()));
     private Feeds feeds;
     private OrderEvents orderEvents;
 
@@ -444,20 +443,16 @@ final class PublishedFeedTest {
         }
     }
 
-    final class InboundFeed implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return inbound;
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            try {
-                orderEvents.append(null, "not atomic");
-            } catch (IllegalStateException e) {
-                feedHandlerError.set(e.getMessage());
-            }
-            orderEvents.on(ctx.connection()).append(null, "from feed handler");
-        }
+    private FeedSpec<String> inboundFeed() {
+        return FeedSpec.named("inbound")
+            .from(inbound)
+            .forEach((_, ctx) -> {
+                try {
+                    orderEvents.append(null, "not atomic");
+                } catch (IllegalStateException e) {
+                    feedHandlerError.set(e.getMessage());
+                }
+                orderEvents.on(ctx.connection()).append(null, "from feed handler");
+            });
     }
 }

@@ -3,17 +3,52 @@ package io.github.khopland.tidemark;
 import java.util.List;
 
 /**
- * Reads a published feed's log on behalf of one {@link FeedSink}. Being an ordinary feed, a sink gets its
- * saved position, retries, pause, seek, replay, history and metrics from the feed runtime.
+ * Internal metadata and factory for a published-feed sink relay. Supports both external
+ * {@link FeedSink} (sent before opening the commit transaction) and {@link TransactionalSink}
+ * (executed inside the commit transaction alongside the cursor advance).
  */
-record RelayHandler<E>(FeedLogSource<E> source, StartAt startAt) implements FeedHandler<FeedEvent<E>> {
+final class RelayHandler<E> {
 
-    /** Runs before the transaction that moves the cursor, so a slow system doesn't hold a connection. */
-    void send(List<FeedEvent<E>> events) throws Exception {
-        source.sink().send(events);
+    private final FeedLogSource<E> source;
+    private final StartAt startAt;
+
+    RelayHandler(FeedLogSource<E> source, StartAt startAt) {
+        this.source = source;
+        this.startAt = startAt;
     }
 
-    /** Nothing left to do when the cursor moves: {@link #send} ran first. */
-    @Override
-    public void onPage(List<FeedEvent<E>> events, FeedContext ctx) {}
+    FeedLogSource<E> source() {
+        return source;
+    }
+
+    StartAt startAt() {
+        return startAt;
+    }
+
+    boolean isTransactional() {
+        return source.sink() instanceof TransactionalSink<?>;
+    }
+
+    /** Sends a non-transactional sink's events before the commit transaction opens. */
+    void sendExternal(List<FeedEvent<E>> events) throws Exception {
+        if (!isTransactional()) {
+            source.sink().send(events);
+        }
+    }
+
+    /** Sends a transactional sink's events inside the commit transaction. */
+    void sendTransactional(List<FeedEvent<E>> events, FeedContext ctx) throws Exception {
+        if (source.sink() instanceof TransactionalSink<E> txSink) {
+            txSink.send(events, ctx);
+        }
+    }
+
+    FeedSpec<FeedEvent<E>> toSpec(String relayName) {
+        FeedSpec<FeedEvent<E>> base = FeedSpec.named(relayName).from(source);
+        if (isTransactional()) {
+            return base.forEachPage((entries, ctx) ->
+                sendTransactional(entries.stream().map(Entry::value).toList(), ctx));
+        }
+        return base.forEachPage((_, _) -> {});
+    }
 }

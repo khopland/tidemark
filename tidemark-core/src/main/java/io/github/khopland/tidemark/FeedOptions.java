@@ -5,7 +5,7 @@ import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * How a feed is polled and what its health counts for, set in {@link FeedHandler#configure}.
+ * How a feed is polled and what its health counts for, set in {@link FeedSpec#options}.
  *
  * @param startPaused            whether the feed starts paused the first time it is registered
  * @param dedupRetention         how long after an entry was last seen its deduplication key is kept, give or take a day;
@@ -119,7 +119,7 @@ public record FeedOptions(
         }
 
         /**
-         * How long after an entry was last seen its {@link FeedHandler#dedupKey deduplication key} is kept,
+         * How long after an entry was last seen its {@link FeedSpec#dedupBy deduplication key} is kept,
          * give or take a day (default 90 days).
          */
         public Builder dedupRetention(Duration dedupRetention) {
@@ -154,7 +154,7 @@ public record FeedOptions(
         /**
          * How long a partition waits after a failed poll: {@code first}, and twice as long after each one more, up to
          * {@code max}, give or take a fifth (default 1 s up to 5 min). It is retried forever, unless
-         * {@link #maxConsecutiveFailures} or {@link FeedHandler#stopOnError} pauses it.
+         * {@link #maxConsecutiveFailures} or {@link FeedSpec#stopOnError} pauses it.
          */
         public Builder retryBackoff(Duration first, Duration max) {
             this.retryBackoff = first;

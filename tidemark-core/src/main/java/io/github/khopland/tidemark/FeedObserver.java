@@ -18,7 +18,7 @@ public interface FeedObserver {
         EMPTY,
         /** It failed and is retried. */
         FAILED,
-        /** It failed and paused the partition, see {@link FeedHandler#stopOnError} and {@link FeedOptions#maxConsecutiveFailures}. */
+        /** It failed and paused the partition, see {@link FeedSpec#stopOnError} and {@link FeedOptions#maxConsecutiveFailures}. */
         STOPPED
     }
 
@@ -27,7 +27,7 @@ public interface FeedObserver {
      *
      * @param partition the partition, also for a replay of it
      * @param raw       entries the source returned
-     * @param accepted  entries left after {@link FeedHandler#filterPage}
+     * @param accepted  entries left after {@link FeedSpec#filterPage}
      * @param ingested  entries handled, so without those seen before
      * @param rejected  entries that failed and were skipped
      */

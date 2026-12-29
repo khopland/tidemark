@@ -25,10 +25,34 @@ import org.slf4j.MDC;
 /** Reads partitions and replays, a page at a time. */
 final class FeedPoller {
 
-    /** Who paused a partition that {@link FeedHandler#stopOnError} or {@link FeedOptions#maxConsecutiveFailures} stopped. */
+    /** Who paused a partition that {@link FeedSpec#stopOnError}, {@link Outcome.Pause}, or {@link FeedOptions#maxConsecutiveFailures} stopped. */
     static final String AUTO_STOP = "auto-stop";
     private static final int MAX_ERROR_LENGTH = 2_000;
     private static final Logger log = LoggerFactory.getLogger(FeedPoller.class);
+
+    /** Internal control-flow exception for {@link Outcome.RetryAfter}. */
+    private static final class RetryOutcomeException extends Exception {
+        final Duration delay;
+
+        RetryOutcomeException(Duration delay, @Nullable String reason) {
+            super(reason != null ? reason : "Handler requested retry after " + delay);
+            this.delay = delay;
+        }
+    }
+
+    /** Internal control-flow exception for {@link Outcome.DeadLetter}. */
+    private static final class DeadLetterOutcomeException extends Exception {
+        DeadLetterOutcomeException(String reason, @Nullable Throwable cause) {
+            super(reason, cause);
+        }
+    }
+
+    /** Internal control-flow exception for {@link Outcome.Pause}. */
+    private static final class PauseOutcomeException extends Exception {
+        PauseOutcomeException(String reason) {
+            super(reason);
+        }
+    }
 
     private final BooleanSupplier running;
     private final DataSource dataSource;
@@ -58,6 +82,13 @@ final class FeedPoller {
              var _ = MDC.putCloseable("feed.partition", row.reads());
              var _ = row.isReplay() ? MDC.putCloseable("feed.replay", row.replayId()) : null) {
             while (true) {
+                FeedSpec.RateLimit rateLimit = feed.rateLimit();
+                if (rateLimit != null && !row.isReplay()) {
+                    FeedStore.RateLimitDecision decision = store.takeRateLimit(feed.name(), rateLimit);
+                    if (!decision.allowed()) {
+                        return new Turn(row, new TurnEnd.Release(decision.retryAfter(), false));
+                    }
+                }
                 Page<E, ?> page = new Page<>(feed, row, lease);
                 TurnEnd end = page.run();
                 row = page.row;
@@ -179,6 +210,17 @@ final class FeedPoller {
                 } catch (FeedChangedException e) {
                     log.debug("{}; reading it again", e.getMessage());
                     return TurnEnd.AGAIN;
+                } catch (PauseOutcomeException e) {
+                    scope.onError(e);
+                    if (!row.isReplay()) {
+                        store.pause(feed.name(), row.partition(), true, truncate(e.getMessage()), AUTO_STOP);
+                    }
+                    observe(before, PollOutcome.STOPPED, raw, accepted, 0, 0, start);
+                    return new TurnEnd.Fail(truncate(e.getMessage()), feed.options().backoff(row.failures() + 1));
+                } catch (RetryOutcomeException e) {
+                    scope.onError(e);
+                    observe(before, PollOutcome.FAILED, raw, accepted, 0, 0, start);
+                    return new TurnEnd.Fail(truncate(e.getMessage()), e.delay);
                 } catch (Throwable t) {
                     Exception e = Failures.asException(t);
                     scope.onError(t);
@@ -188,9 +230,13 @@ final class FeedPoller {
                     }
                     boolean kept = committed != null;
                     boolean stopped = stopped(e);
+                    ErrorClassifier.Classification classification = feed.errorClassifier().classify(e);
+                    Duration backoff = classification.retryAfter() != null
+                        ? classification.retryAfter()
+                        : feed.options().backoff(row.failures() + 1);
                     observe(before, stopped ? PollOutcome.STOPPED : PollOutcome.FAILED, raw, accepted, kept ? ingested : 0,
                         kept ? rejected.size() : 0, start);
-                    return new TurnEnd.Fail(error(e), feed.options().backoff(row.failures() + 1));
+                    return new TurnEnd.Fail(error(e), backoff);
                 }
             }
         }
@@ -301,11 +347,14 @@ final class FeedPoller {
                     advance(tx, step, true);
                     deliveries.forEach(d -> done.add(d.receipt()));
                     return;
-                } catch (FeedChangedException e) {
+                } catch (FeedChangedException | RetryOutcomeException | PauseOutcomeException e) {
                     throw e;
                 } catch (Throwable t) {
                     Failures.rethrowFatal(t);
-                    if (!isolates || interrupted()) {
+                    boolean explicitDlq = t instanceof DeadLetterOutcomeException;
+                    boolean transientErr = !explicitDlq
+                        && feed.errorClassifier().classify(t).kind() == ErrorClassifier.Kind.TRANSIENT;
+                    if ((!isolates && !explicitDlq) || transientErr || interrupted()) {
                         throw t;
                     }
                     // Perhaps the database failed, and not an entry: only one that fails by itself is to blame
@@ -315,7 +364,8 @@ final class FeedPoller {
             accepted = 0;
             ingested = 0;
             if (!feed.acknowledged()) { // the filter may need the whole page
-                parts = feed.filter(step.entries()).stream().map(Page::<E, R>delivery).toList();
+                List<Entry<E>> filteredEntries = feed.filter(feed.wrap(row, step.entries()));
+                parts = filteredEntries.stream().map(e -> Page.<E, R>delivery(e.value())).toList();
                 accepted = parts.size();
                 filtered = true;
             }
@@ -353,10 +403,14 @@ final class FeedPoller {
                     handle(tx, part.stream().map(Delivery::entry).toList(), true);
                     part.forEach(d -> done(d, done));
                     return;
-                } catch (FeedChangedException e) {
+                } catch (FeedChangedException | RetryOutcomeException | PauseOutcomeException e) {
                     throw e;
                 } catch (Throwable t) {
                     if (interrupted()) {
+                        throw t;
+                    }
+                    if (!(t instanceof DeadLetterOutcomeException)
+                        && feed.errorClassifier().classify(t).kind() == ErrorClassifier.Kind.TRANSIENT) {
                         throw t;
                     }
                     failure = Failures.asException(t);
@@ -381,9 +435,10 @@ final class FeedPoller {
         /** Rejects an entry, if that is allowed, or halts on it. */
         private void giveUp(FeedTx tx, Delivery<E, R> poison, @Nullable Exception failure) throws Exception {
             Exception cause = failure != null ? failure : Objects.requireNonNull(poison.failure());
+            boolean explicitDlq = cause instanceof DeadLetterOutcomeException;
             String error = truncate(!feed.acknowledged() ? cause.toString() : "delivery " + poison.receipt()
                 + (poison.decoded() ? " failed to filter or route: " : " can't be decoded: ") + cause);
-            if (feed.options().poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
+            if (explicitDlq || feed.options().poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
                 log.error("Feed {}: {}; rejecting it (DEAD_LETTER)", name(), error, cause);
             } else if (skipped.size() < row.skips()) {
                 skipped.add(error);
@@ -396,7 +451,8 @@ final class FeedPoller {
                 return;
             }
             if (poison.decoded()) {
-                feed.deadLetter(poison.entry(), cause, new FeedContext(row, tx, contexts));
+                Entry<E> wrapped = feed.wrap(row, List.of(poison.entry())).getFirst();
+                feed.deadLetter(wrapped, cause, new FeedContext(row, tx, contexts));
                 tx.flush();
             }
             keep(tx, poison, error);
@@ -420,23 +476,38 @@ final class FeedPoller {
             last = delivery.decoded() ? delivery.entry() : null;
         }
 
-        /** Runs entries through the feed. */
-        private void handle(FeedTx tx, List<E> entries, boolean keepKeys) throws Exception {
-            List<E> kept = filtered ? entries : feed.filter(entries);
+        /** Runs entries through the feed pipeline: wrap -> filter -> coalesce -> async enrich -> external relay -> dedup -> handle. */
+        private void handle(FeedTx tx, List<E> rawEntries, boolean keepKeys) throws Exception {
+            List<Entry<E>> wrapped = feed.wrap(row, rawEntries);
+            List<Entry<E>> kept = filtered ? wrapped : feed.filter(wrapped);
             accepted += filtered ? 0 : kept.size();
+            List<Entry<E>> coalesced = feed.coalesce(kept);
             if (lease != null) {
                 lease.check();
             }
-            feed.sendIfRelay(kept);
-            List<E> unseen = unseen(tx, kept, keepKeys);
+            // External async I/O enrichment runs on virtual threads with NO DB connection held
+            List<Entry<E>> enriched = feed.runAsyncSteps(coalesced);
+            if (lease != null) {
+                lease.check();
+            }
+            feed.sendIfExternalRelay(enriched);
+            List<Entry<E>> unseen = unseen(tx, enriched, keepKeys);
             if (!unseen.isEmpty()) {
-                feed.handle(unseen, new FeedContext(row, tx, contexts));
-                tx.flush();
-                ingested += unseen.size();
+                Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts));
+                switch (outcome) {
+                    case Outcome.Ok _ -> {
+                        tx.flush();
+                        ingested += unseen.size();
+                    }
+                    case Outcome.Skip _ -> tx.flush();
+                    case Outcome.RetryAfter r -> throw new RetryOutcomeException(r.delay(), r.reason());
+                    case Outcome.DeadLetter d -> throw new DeadLetterOutcomeException(d.reason(), d.cause());
+                    case Outcome.Pause p -> throw new PauseOutcomeException(p.reason());
+                }
             }
         }
 
-        private List<E> unseen(FeedTx tx, List<E> entries, boolean keepKeys) throws SQLException {
+        private List<Entry<E>> unseen(FeedTx tx, List<Entry<E>> entries, boolean keepKeys) throws SQLException {
             if (!feed.deduplicates() || row.isReplay()) {
                 return entries;
             }
@@ -451,7 +522,7 @@ final class FeedPoller {
             if (keepKeys && !unseen.isEmpty()) {
                 unseen = store.claimKeys(tx.connection(), row, unseen, feed.dedupRefresh());
             }
-            List<E> out = new ArrayList<>(entries.size());
+            List<Entry<E>> out = new ArrayList<>(entries.size());
             for (int i = 0; i < entries.size(); i++) {
                 String key = keys.get(i);
                 if (key == null || unseen.remove(key)) {
@@ -489,7 +560,8 @@ final class FeedPoller {
         void accept(String lane, List<R> receipts) throws Exception;
     }
 
-    private static String truncate(String text) {
-        return text.length() <= MAX_ERROR_LENGTH ? text : text.substring(0, MAX_ERROR_LENGTH - 3) + "...";
+    private static String truncate(@Nullable String text) {
+        String safe = text != null ? text : "";
+        return safe.length() <= MAX_ERROR_LENGTH ? safe : safe.substring(0, MAX_ERROR_LENGTH - 3) + "...";
     }
 }

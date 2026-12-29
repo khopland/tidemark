@@ -8,6 +8,7 @@ import io.github.khopland.tidemark.DedupScope;
 import io.github.khopland.tidemark.FeedHealthAction;
 import io.github.khopland.tidemark.FeedOptions;
 import io.github.khopland.tidemark.PoisonPolicy;
+import io.github.khopland.tidemark.WakeMode;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -40,9 +41,11 @@ public record TidemarkProperties(
     @DefaultValue("30s") Duration lease,
     @DefaultValue("30s") Duration shutdownTimeout,
     @DefaultValue("1m") Duration keeperInterval,
+    @DefaultValue("POLL_ONLY") WakeMode wakeMode,
     @DefaultValue Options defaults,
     @DefaultValue Map<String, Options> feeds,
-    @DefaultValue Metrics metrics
+    @DefaultValue Metrics metrics,
+    @DefaultValue Dev dev
 ) {
 
     /**
@@ -50,6 +53,25 @@ public record TidemarkProperties(
      * @param interval how long to wait before the feeds are asked again
      */
     public record Metrics(@DefaultValue("true") boolean enabled, @DefaultValue("15s") Duration interval) {}
+
+    /**
+     * Local development settings (only active when Spring Boot DevTools is on the classpath or {@code tidemark.dev.enabled=true}).
+     *
+     * @param enabled                   explicitly enable dev features when DevTools is not on the classpath
+     * @param fastTimings               auto-tune lease (5s), shutdown (2s), and poll interval (1s) for fast hot-restarts
+     * @param retryDeadLettersOnRestart automatically retry dead letters after a local hot-restart
+     * @param studioEnabled             auto-mount local-only Tidemark Studio UI at {@code studioPath}
+     * @param studioPath                mount path for the local Studio UI (default {@code /tidemark/studio})
+     * @param mcpEnabled                opt-in local-only (127.0.0.1) Debug MCP JSON-RPC endpoint for AI coding tools
+     */
+    public record Dev(
+        @DefaultValue("false") boolean enabled,
+        @DefaultValue("true") boolean fastTimings,
+        @DefaultValue("false") boolean retryDeadLettersOnRestart,
+        @DefaultValue("true") boolean studioEnabled,
+        @DefaultValue("/tidemark/studio") String studioPath,
+        @DefaultValue("false") boolean mcpEnabled
+    ) {}
 
     /**
      * Options of a feed. Those that are not set stay as they are. See {@link FeedOptions}.

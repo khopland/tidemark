@@ -12,15 +12,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import com.sun.net.httpserver.HttpServer;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.web.ByteLog;
 import io.github.khopland.tidemark.web.EntryDecoder;
-import io.github.khopland.tidemark.web.FeedItem;
 import io.github.khopland.tidemark.web.Framing;
 import io.github.khopland.tidemark.web.LogSource;
 import io.github.khopland.tidemark.web.WebFeedSource;
@@ -135,151 +130,32 @@ final class WebFeedIntegrationTest {
         List<String> ndjsonSeen = new CopyOnWriteArrayList<>();
 
         try (Feeds feeds = tester.node(b -> b
-                .handler(new AtomFeed(baseUri.resolve("/releases.atom"), atomSeen))
-                .handler(new RssFeed(baseUri.resolve("/news.rss"), rssSeen))
-                .handler(new JsonFeed(baseUri.resolve("/feed.json"), jsonSeen))
-                .handler(new JsonSeqFeed(jsonSeqFile, seqSeen))
-                .handler(new NdjsonFeed(ndjsonFile, ndjsonSeen)))) {
+                .spec(FeedSpec.named("atom")
+                    .from(WebFeedSource.of(baseUri.resolve("/releases.atom").toString()))
+                    .options(o -> o.pollInterval(Duration.ofSeconds(30)))
+                    .forEach((entry, _) -> atomSeen.add(entry.value().title())))
+                .spec(FeedSpec.named("rss")
+                    .from(WebFeedSource.of(baseUri.resolve("/news.rss").toString()))
+                    .options(o -> o.pollInterval(Duration.ofSeconds(30)))
+                    .forEach((entry, _) -> rssSeen.add(entry.value().title())))
+                .spec(FeedSpec.named("jsonfeed")
+                    .from(WebFeedSource.of(baseUri.resolve("/feed.json").toString()))
+                    .options(o -> o.pollInterval(Duration.ofSeconds(30)))
+                    .forEach((entry, _) -> jsonSeen.add(entry.value().title())))
+                .spec(FeedSpec.named("jsonseq")
+                    .from(LogSource.of(ByteLog.file(jsonSeqFile), Framing.JSON_SEQ, EntryDecoder.text()))
+                    .options(o -> o.pollInterval(Duration.ofSeconds(30)))
+                    .forEach((entry, _) -> seqSeen.add(entry.value().value())))
+                .spec(FeedSpec.named("ndjson")
+                    .from(LogSource.of(ByteLog.file(ndjsonFile), Framing.LINES, EntryDecoder.text()))
+                    .options(o -> o.pollInterval(Duration.ofSeconds(30)))
+                    .forEach((entry, _) -> ndjsonSeen.add(entry.value().value()))))) {
             tester.read(feeds);
             assertThat(atomSeen).containsExactly("v1.0", "v2.0");
             assertThat(rssSeen).containsExactly("First", "Second");
             assertThat(jsonSeen).containsExactly("One", "Two");
             assertThat(seqSeen).containsExactly("{\"n\":1}", "{\"n\":2}");
             assertThat(ndjsonSeen).containsExactly("{\"k\":\"a\"}", "{\"k\":\"b\"}");
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Feed handlers
-    // -------------------------------------------------------------------------
-
-    @FeedName("atom")
-    private static final class AtomFeed implements FeedHandler<FeedItem> {
-        private final URI uri;
-        private final List<String> seen;
-
-        AtomFeed(URI uri, List<String> seen) {
-            this.uri = uri;
-            this.seen = seen;
-        }
-
-        @Override
-        public FeedSource source() {
-            return WebFeedSource.of(uri.toString());
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onEntry(FeedItem item, FeedContext ctx) {
-            seen.add(item.title());
-        }
-    }
-
-    @FeedName("rss")
-    private static final class RssFeed implements FeedHandler<FeedItem> {
-        private final URI uri;
-        private final List<String> seen;
-
-        RssFeed(URI uri, List<String> seen) {
-            this.uri = uri;
-            this.seen = seen;
-        }
-
-        @Override
-        public FeedSource source() {
-            return WebFeedSource.of(uri.toString());
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onEntry(FeedItem item, FeedContext ctx) {
-            seen.add(item.title());
-        }
-    }
-
-    @FeedName("jsonfeed")
-    private static final class JsonFeed implements FeedHandler<FeedItem> {
-        private final URI uri;
-        private final List<String> seen;
-
-        JsonFeed(URI uri, List<String> seen) {
-            this.uri = uri;
-            this.seen = seen;
-        }
-
-        @Override
-        public FeedSource source() {
-            return WebFeedSource.of(uri.toString());
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onEntry(FeedItem item, FeedContext ctx) {
-            seen.add(item.title());
-        }
-    }
-
-    @FeedName("jsonseq")
-    private static final class JsonSeqFeed implements FeedHandler<LogSource.Entry<String>> {
-        private final Path file;
-        private final List<String> seen;
-
-        JsonSeqFeed(Path file, List<String> seen) {
-            this.file = file;
-            this.seen = seen;
-        }
-
-        @Override
-        public FeedSource source() {
-            return LogSource.of(ByteLog.file(file), Framing.JSON_SEQ, EntryDecoder.text());
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onEntry(LogSource.Entry<String> framed, FeedContext ctx) {
-            seen.add(framed.value());
-        }
-    }
-
-    @FeedName("ndjson")
-    private static final class NdjsonFeed implements FeedHandler<LogSource.Entry<String>> {
-        private final Path file;
-        private final List<String> seen;
-
-        NdjsonFeed(Path file, List<String> seen) {
-            this.file = file;
-            this.seen = seen;
-        }
-
-        @Override
-        public FeedSource source() {
-            return LogSource.of(ByteLog.file(file), Framing.LINES, EntryDecoder.text());
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onEntry(LogSource.Entry<String> framed, FeedContext ctx) {
-            seen.add(framed.value());
         }
     }
 }

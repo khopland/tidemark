@@ -11,10 +11,10 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
+import io.github.khopland.tidemark.Entry;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.PoisonPolicy;
@@ -23,7 +23,6 @@ import io.github.khopland.tidemark.ReplayStatus;
 import io.github.khopland.tidemark.source.Bounded;
 import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.CursorSource;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.tidemark.source.LiveBridge;
 import io.github.khopland.tidemark.source.Page;
 
@@ -211,7 +210,7 @@ final class FeedsIntegrationTest {
 
         MemoryFeed<String> directSource = MemoryFeed.of();
         directSource.append(List.of("keep-1", "drop-me", "keep-2"));
-        try (Feeds node = tester.node(feeds -> feeds.handler(new DirectFeed(directSource)).readInBackground(true))) {
+        try (Feeds node = tester.node(feeds -> feeds.definition(new DirectFeed(directSource)).readInBackground(true))) {
             assertThat(node.isRunning()).isTrue();
             long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
             while (System.nanoTime() < deadline && readDirectAudit().size() < 2) {
@@ -233,12 +232,12 @@ final class FeedsIntegrationTest {
         return out;
     }
 
-// -------------------------------------------------------------------------
-    // Feed handlers
+    // -------------------------------------------------------------------------
+    // Feed definitions
     // -------------------------------------------------------------------------
 
     @FeedName("orders")
-    private final class OrdersFeed implements FeedHandler<String> {
+    private final class OrdersFeed implements FeedDefinition<String> {
         private final BoundedListSource source;
 
         OrdersFeed(BoundedListSource source) {
@@ -246,34 +245,25 @@ final class FeedsIntegrationTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public boolean accept(String entry) {
-            return !entry.startsWith("skip-");
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            String replayId = ctx.replayId();
-            ctx.afterCommit(() -> {
-                receivedEvents.add(entry);
-                if (replayId != null) {
-                    receivedReplayIds.add(replayId);
-                }
-            });
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(OrdersFeed.class)
+                .from(source)
+                .filter(entry -> !entry.value().startsWith("skip-"))
+                .options(options -> options.pageSize(2).pollInterval(Duration.ofSeconds(10)))
+                .forEach((entry, ctx) -> {
+                    String replayId = ctx.replayId();
+                    ctx.afterCommit(() -> {
+                        receivedEvents.add(entry.value());
+                        if (replayId != null) {
+                            receivedReplayIds.add(replayId);
+                        }
+                    });
+                });
         }
     }
 
     @FeedName("broker")
-    private final class BrokerFeed implements FeedHandler<String> {
+    private final class BrokerFeed implements FeedDefinition<String> {
         private final MemoryQueue<String> source;
         private final AtomicBoolean failCommit;
         private final AtomicBoolean poisonFixed;
@@ -285,29 +275,24 @@ final class FeedsIntegrationTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(10).pollInterval(Duration.ofSeconds(5));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) throws Exception {
-            if (entry.startsWith("poison") && !poisonFixed.get()) {
-                throw new IllegalStateException("routing boom");
-            }
-            ctx.afterCommit(() -> receivedQueueEvents.add(entry));
-            if (failCommit.get()) {
-                throw new SQLException("commit boom");
-            }
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(BrokerFeed.class)
+                .from(source)
+                .options(options -> options.pageSize(10).pollInterval(Duration.ofSeconds(5)))
+                .forEach((entry, ctx) -> {
+                    if (entry.value().startsWith("poison") && !poisonFixed.get()) {
+                        throw new IllegalStateException("routing boom");
+                    }
+                    ctx.afterCommit(() -> receivedQueueEvents.add(entry.value()));
+                    if (failCommit.get()) {
+                        throw new SQLException("commit boom");
+                    }
+                });
         }
     }
 
     @FeedName("dlq")
-    private final class DlqFeed implements FeedHandler<String> {
+    private final class DlqFeed implements FeedDefinition<String> {
         private final MemoryQueue<String> source;
 
         DlqFeed(MemoryQueue<String> source) {
@@ -315,26 +300,21 @@ final class FeedsIntegrationTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.poisonPolicy(PoisonPolicy.DEAD_LETTER).pollInterval(Duration.ofSeconds(5));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            if (entry.startsWith("poison")) {
-                throw new IllegalStateException("routing boom");
-            }
-            ctx.afterCommit(() -> receivedQueueEvents.add(entry));
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(DlqFeed.class)
+                .from(source)
+                .options(options -> options.poisonPolicy(PoisonPolicy.DEAD_LETTER).pollInterval(Duration.ofSeconds(5)))
+                .forEach((entry, ctx) -> {
+                    if (entry.value().startsWith("poison")) {
+                        throw new IllegalStateException("routing boom");
+                    }
+                    ctx.afterCommit(() -> receivedQueueEvents.add(entry.value()));
+                });
         }
     }
 
     @FeedName("live")
-    private final class LiveFeed implements FeedHandler<String> {
+    private final class LiveFeed implements FeedDefinition<String> {
         private final MemoryPubSub<String> pubSubSource;
 
         LiveFeed(MemoryPubSub<String> pubSubSource) {
@@ -342,23 +322,16 @@ final class FeedsIntegrationTest {
         }
 
         @Override
-        public FeedSource source() {
-            return LiveBridge.of(pubSubSource, 100, Duration.ofMillis(50), Duration.ofSeconds(10));
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(10).pollInterval(Duration.ofSeconds(5));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.afterCommit(() -> receivedLiveEvents.add(entry));
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(LiveFeed.class)
+                .from(LiveBridge.of(pubSubSource, 100, Duration.ofMillis(50), Duration.ofSeconds(10)))
+                .options(options -> options.pageSize(10).pollInterval(Duration.ofSeconds(5)))
+                .forEach((entry, ctx) -> ctx.afterCommit(() -> receivedLiveEvents.add(entry.value())));
         }
     }
 
     @FeedName("direct")
-    private final class DirectFeed implements FeedHandler<String> {
+    private final class DirectFeed implements FeedDefinition<String> {
         private final MemoryFeed<String> source;
 
         DirectFeed(MemoryFeed<String> source) {
@@ -366,29 +339,20 @@ final class FeedsIntegrationTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public boolean accept(String entry) {
-            return entry.startsWith("keep-");
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofSeconds(30));
-        }
-
-        @Override
-        public void onPage(List<String> entries, FeedContext ctx) throws Exception {
-            try (PreparedStatement ps = ctx.connection().prepareStatement("INSERT INTO direct_audit (val) VALUES (?)")) {
-                for (String e : entries) {
-                    ps.setString(1, e);
-                    ps.addBatch();
-                }
-                ps.executeBatch();
-            }
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(DirectFeed.class)
+                .from(source)
+                .filter(entry -> entry.value().startsWith("keep-"))
+                .options(options -> options.pollInterval(Duration.ofSeconds(30)))
+                .forEachPage((entries, ctx) -> {
+                    try (PreparedStatement ps = ctx.connection().prepareStatement("INSERT INTO direct_audit (val) VALUES (?)")) {
+                        for (Entry<String> e : entries) {
+                            ps.setString(1, e.value());
+                            ps.addBatch();
+                        }
+                        ps.executeBatch();
+                    }
+                });
         }
     }
 

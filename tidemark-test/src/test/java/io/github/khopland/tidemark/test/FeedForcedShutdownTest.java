@@ -7,13 +7,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PoisonPolicy;
-import io.github.khopland.tidemark.source.FeedSource;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -72,7 +71,7 @@ final class FeedForcedShutdownTest {
     }
 
     private static Feeds node(TestDatabase db, SlowFeed feed) {
-        return Feeds.builder(db.dataSource()).shutdownTimeout(Duration.ofMillis(100)).handler(feed).build();
+        return Feeds.builder(db.dataSource()).shutdownTimeout(Duration.ofMillis(100)).definition(feed).build();
     }
 
     private static long query(TestDatabase db, String sql) throws Exception {
@@ -83,7 +82,7 @@ final class FeedForcedShutdownTest {
     }
 
     @FeedName("slow")
-    private static final class SlowFeed implements FeedHandler<String> {
+    private static final class SlowFeed implements FeedDefinition<String> {
         private final Reaction reaction;
         private final Consumer<FeedOptions.Builder> options;
         private final MemoryFeed<String> source = MemoryFeed.<String>of().append(List.of("a", "b"));
@@ -99,42 +98,33 @@ final class FeedForcedShutdownTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder builder) {
-            options.accept(builder);
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) throws Exception {
-            if (reaction != null) {
-                if (clientClosed) {
-                    throw new IllegalStateException("The client is closed");
-                }
-                entered.countDown();
-                try {
-                    Thread.sleep(60_000);
-                } catch (InterruptedException e) {
-                    if (reaction == Reaction.THROWS) {
-                        throw e;
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(SlowFeed.class)
+                .from(source)
+                .options(options)
+                .forEach((entry, _) -> {
+                    if (reaction != null) {
+                        if (clientClosed) {
+                            throw new IllegalStateException("The client is closed");
+                        }
+                        entered.countDown();
+                        try {
+                            Thread.sleep(60_000);
+                        } catch (InterruptedException e) {
+                            if (reaction == Reaction.THROWS) {
+                                throw e;
+                            }
+                            if (reaction == Reaction.LOSES_ITS_CLIENT) { // as some HTTP and broker clients do when interrupted
+                                clientClosed = true;
+                                throw new IllegalStateException("The client was closed by an interrupt", e);
+                            }
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException("interrupted", e);
+                        }
                     }
-                    if (reaction == Reaction.LOSES_ITS_CLIENT) { // as some HTTP and broker clients do when interrupted
-                        clientClosed = true;
-                        throw new IllegalStateException("The client was closed by an interrupt", e);
-                    }
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("interrupted", e);
-                }
-            }
-            handled.add(entry);
-        }
-
-        @Override
-        public void onDeadLetter(String entry, Exception error, FeedContext ctx) {
-            rejected.add(entry);
+                    handled.add(entry.value());
+                })
+                .onDeadLetter((entry, _, _) -> rejected.add(entry.value()));
         }
     }
 }

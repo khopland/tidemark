@@ -10,11 +10,8 @@ import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedObserver;
-import io.github.khopland.tidemark.source.FeedSource;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.test.FeedTester;
 import io.github.khopland.tidemark.test.MemoryFeed;
 
@@ -36,20 +33,9 @@ final class MonitoringFilesTest {
     /** What Prometheus adds to each series. */
     private static final Set<String> TARGET_LABELS = Set.of("job", "instance");
 
-    @FeedName("numbers")
-    private record Numbers() implements FeedHandler<Integer> {
-
-        @Override
-        public FeedSource source() {
-            return MemoryFeed.<Integer>of().append(1);
-        }
-
-        @Override
-        public void onEntry(Integer entry, FeedContext context) {}
-    }
-
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(new Numbers());
+    final FeedTester tester = FeedTester.of(
+        FeedSpec.named("numbers").from(MemoryFeed.<Integer>of().append(1)).forEach((_, _) -> {}));
 
     private final PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
     private String scraped = "";

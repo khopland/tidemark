@@ -51,6 +51,11 @@
     </dependency>
     <dependency>
       <groupId>io.github.khopland.tidemark</groupId>
+      <artifactId>tidemark-studio</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.tidemark</groupId>
       <artifactId>tidemark-micrometer</artifactId>
       <optional>true</optional>
     </dependency>

@@ -1,9 +1,10 @@
 package io.github.khopland.tidemark;
 
-import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -12,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -33,9 +35,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * A {@link FeedHandler} registered on {@link Feeds}, with its options resolved.
+ * A {@link FeedSpec} registered on {@link Feeds}, with its {@link FeedOptions} resolved.
  *
- * @param <E> feed entry type
+ * @param <E> feed entry value type
  */
 public final class Feed<E> {
 
@@ -52,12 +54,12 @@ public final class Feed<E> {
     private static final Logger log = LoggerFactory.getLogger(Feed.class);
 
     private final String name;
-    private final FeedHandler<E> handler;
+    private final FeedSpec<E> spec;
+    private final @Nullable Class<?> definitionType;
+    private final @Nullable RelayHandler<?> relay;
     private final FeedSource source;
     private final FeedOptions options;
     private final FeedDirection direction;
-    private final boolean deduplicates;
-    private final boolean stops;
     private volatile @Nullable Set<String> partitions;
     private volatile @Nullable Failure unlisted;
 
@@ -68,16 +70,15 @@ public final class Feed<E> {
     record Unlisted(Duration lasted, String error) {}
 
     @SuppressWarnings("unchecked")
-    Feed(String name, FeedHandler<E> handler, FeedOptions options) {
+    Feed(String name, FeedSpec<E> spec, FeedOptions options, @Nullable Class<?> definitionType, @Nullable RelayHandler<?> relay) {
         this.name = name;
-        this.handler = handler;
+        this.spec = spec;
+        this.definitionType = definitionType;
+        this.relay = relay;
         this.options = options;
-        FeedSource declared = Objects.requireNonNull(handler.source(), "FeedHandler '" + name + "' returned null from source()");
+        FeedSource declared = Objects.requireNonNull(spec.source(), "Feed '" + name + "' has null source");
         this.source = declared instanceof LiveSource<?> live ? LiveBridge.of((LiveSource<E>) live) : declared;
-        this.direction = Objects.requireNonNull(handler.direction(), "FeedHandler '" + name + "' returned null from direction()");
-        Class<?> type = Names.unwrapProxy(handler.getClass());
-        this.deduplicates = overrides(type, "dedupKey", Object.class);
-        this.stops = overrides(type, "stopWhen", Object.class);
+        this.direction = Objects.requireNonNull(spec.direction(), "Feed '" + name + "' has null direction");
         if (!acknowledged() && !(source instanceof CursorSource<?, ?>)) {
             throw new IllegalArgumentException("Feed '" + name + "' source must implement CursorSource, AckSource, or LiveSource: "
                 + source.getClass().getName());
@@ -86,10 +87,8 @@ public final class Feed<E> {
         check(!direction.startsBackward() || source.supports(ReverseCursorSource.class),
             "requires a ReverseCursorSource for direction " + direction);
         check(options.poisonPolicy() != PoisonPolicy.DEAD_LETTER || !isRelay(), "is a sink relay, which can't dead-letter an entry");
-        check(!stops || !acknowledged(), "reads an AckSource and does not support stopWhen");
-        check(Proxy.isProxyClass(type) || overrides(type, "onEntry", Object.class, FeedContext.class)
-                || overrides(type, "onPage", List.class, FeedContext.class),
-            "must override onEntry(entry, ctx) or onPage(entries, ctx) in " + type.getName());
+        check(spec.stopWhenFn() == null || !acknowledged(), "reads an AckSource and does not support stopWhen");
+        check(spec.hasHandler(), "must configure onEntry(...), forEach(...), onPage(...), or forEachPage(...)");
     }
 
     private void check(boolean ok, String problem) {
@@ -98,19 +97,10 @@ public final class Feed<E> {
         }
     }
 
-    private static boolean overrides(Class<?> type, String method, Class<?>... parameters) {
-        try {
-            return !Proxy.isProxyClass(type) && type.getMethod(method, parameters).getDeclaringClass() != FeedHandler.class;
-        } catch (NoSuchMethodException e) {
-            // Every handler has the methods of FeedHandler, so this is a native image that was not told to keep them
-            throw new IllegalStateException("This native image can't see which methods " + type.getName()
-                + " has. Register all its public methods for reflection", e);
-        }
-    }
-
-    /** Resolves the persisted feed name for a {@link FeedHandler} class. */
-    static String resolveName(Class<?> handlerClass) {
-        return checkName(Names.of(Objects.requireNonNull(handlerClass, "handlerClass"), FeedHandler.class), handlerClass.getName());
+    /** Resolves the persisted feed name for a {@link FeedDefinition} class. */
+    static String resolveName(Class<?> definitionClass) {
+        return checkName(Names.of(Objects.requireNonNull(definitionClass, "definitionClass"), FeedDefinition.class),
+            definitionClass.getName());
     }
 
     static String checkName(String name, Object from) {
@@ -136,9 +126,13 @@ public final class Feed<E> {
         return name;
     }
 
-    /** The class of the handler, without what a framework has generated around it. */
-    public Class<?> handlerType() {
-        return Names.unwrapProxy(handler.getClass());
+    public FeedSpec<E> spec() {
+        return spec;
+    }
+
+    /** The class of the definition, without framework proxies, or {@link FeedSpec} for inline specs. */
+    public Class<?> definitionType() {
+        return definitionType != null ? Names.unwrapProxy(definitionType) : FeedSpec.class;
     }
 
     public FeedSource source() {
@@ -153,6 +147,10 @@ public final class Feed<E> {
         return direction;
     }
 
+    public Set<String> upstreamFeeds() {
+        return spec.upstreamFeeds();
+    }
+
     /** Whether a partition is read backward, given whether its first backward scan is done. */
     boolean readsBackward(boolean scanned) {
         return direction.startsBackward() && (direction != FeedDirection.BACKWARD_THEN_FORWARD || !scanned);
@@ -163,17 +161,46 @@ public final class Feed<E> {
         return source instanceof AckSource<?, ?>;
     }
 
-    /** True if the handler gives entries a {@link FeedHandler#dedupKey}. */
+    /** True if the spec configures {@link FeedSpec#dedupBy}. */
     public boolean deduplicates() {
-        return deduplicates;
+        return spec.dedupKeyFn() != null;
+    }
+
+    boolean hasAsyncSteps() {
+        return !spec.asyncSteps().isEmpty();
+    }
+
+    FeedSpec.@Nullable RateLimit rateLimit() {
+        return spec.rateLimit();
+    }
+
+    ErrorClassifier errorClassifier() {
+        return spec.errorClassifier();
     }
 
     // -------------------------------------------------------------------------
-    // Handling entries
+    // Pipeline stages
     // -------------------------------------------------------------------------
 
-    @Nullable String dedupKey(E entry) {
-        return handler.dedupKey(entry);
+    /** Wraps raw source values into typed {@link Entry} envelopes carrying metadata. */
+    List<Entry<E>> wrap(FeedRow row, List<E> values) {
+        if (values.isEmpty()) {
+            return List.of();
+        }
+        boolean bounded = !acknowledged() && source.supports(Bounded.class);
+        List<Entry<E>> out = new ArrayList<>(values.size());
+        for (E value : values) {
+            String cursor = bounded ? after(row.reads(), value) : null;
+            Instant ts = value instanceof FeedEvent<?> fe ? fe.publishedAt() : null;
+            Map<String, String> headers = value instanceof FeedEvent<?> fe ? fe.headers() : Map.of();
+            out.add(new Entry<>(value, name, row.reads(), cursor, ts, headers, 1, row.replayId()));
+        }
+        return out;
+    }
+
+    @Nullable String dedupKey(Entry<E> entry) {
+        Function<Entry<E>, @Nullable String> fn = spec.dedupKeyFn();
+        return fn == null ? null : fn.apply(entry);
     }
 
     /** How long a key goes unrefreshed while its entry is still seen, or null if keys last for a run only. */
@@ -183,9 +210,14 @@ public final class Feed<E> {
     }
 
     /** The entries before the first that ends the pass. */
-    List<E> untilStop(List<E> entries) {
-        for (int i = 0; stops && i < entries.size(); i++) {
-            if (handler.stopWhen(entries.get(i))) {
+    List<E> untilStop(FeedRow row, List<E> entries) {
+        var stopFn = spec.stopWhenFn();
+        if (stopFn == null || entries.isEmpty()) {
+            return entries;
+        }
+        List<Entry<E>> wrapped = wrap(row, entries);
+        for (int i = 0; i < wrapped.size(); i++) {
+            if (stopFn.test(wrapped.get(i))) {
                 return entries.subList(0, i);
             }
         }
@@ -194,47 +226,112 @@ public final class Feed<E> {
 
     boolean shouldStopOnError(Exception error, int consecutiveFailures) {
         return (options.maxConsecutiveFailures() > 0 && consecutiveFailures >= options.maxConsecutiveFailures())
-            || handler.stopOnError(error, consecutiveFailures);
+            || spec.stopOnErrorFn().test(error, consecutiveFailures);
     }
 
-    List<E> filter(List<E> entries) throws Exception {
-        return entries.isEmpty() ? entries : Objects.requireNonNullElse(handler.filterPage(List.copyOf(entries)), List.of());
+    List<Entry<E>> filter(List<Entry<E>> entries) throws Exception {
+        FeedSpec.PageFilter<E> filter = spec.pageFilter();
+        if (filter == null || entries.isEmpty()) {
+            return entries;
+        }
+        return Objects.requireNonNullElse(filter.filter(List.copyOf(entries)), List.of());
     }
 
-    void handle(List<E> entries, FeedContext ctx) throws Exception {
-        handling(() -> handler.onPage(entries, ctx));
+    /** Collapses entries sharing a non-null coalesce key within the page, keeping latest order. */
+    List<Entry<E>> coalesce(List<Entry<E>> entries) {
+        FeedSpec.Coalescer<E> coalescer = spec.coalescer();
+        if (coalescer == null || entries.size() <= 1) {
+            return entries;
+        }
+        LinkedHashMap<Object, Entry<E>> merged = new LinkedHashMap<>(entries.size());
+        int unkeyed = 0;
+        for (Entry<E> entry : entries) {
+            String key = coalescer.keyFn().apply(entry);
+            unkeyed++;
+            Object slot = key != null ? key : Integer.valueOf(-unkeyed);
+            Entry<E> existing = merged.remove(slot);
+            if (existing == null) {
+                merged.put(slot, entry);
+            } else {
+                merged.put(slot, Objects.requireNonNull(coalescer.reducer().apply(existing, entry), "coalesce reducer returned null"));
+            }
+        }
+        return List.copyOf(merged.values());
     }
 
-    void deadLetter(E entry, Exception error, FeedContext ctx) throws Exception {
-        handling(() -> handler.onDeadLetter(entry, error, ctx));
+    /** Runs async enrichment steps outside any database transaction using key-sharded virtual lanes. */
+    @SuppressWarnings("unchecked")
+    List<Entry<E>> runAsyncSteps(List<Entry<E>> entries) throws Exception {
+        if (!hasAsyncSteps() || entries.isEmpty()) {
+            return entries;
+        }
+        List<Entry<Object>> raw = (List<Entry<Object>>) (List<?>) entries;
+        Function<Entry<Object>, @Nullable String> keyFn =
+            (Function<Entry<Object>, @Nullable String>) (Function<?, ?>) spec.keyFn();
+        List<Entry<Object>> enriched = LaneExecutor.run(raw, spec.asyncSteps(), keyFn, spec.parallelLanes());
+        return (List<Entry<E>>) (List<?>) enriched;
+    }
+
+    /**
+     * Runs the feed's handler over {@code entries} inside the commit transaction.
+     * Returns an {@link Outcome} (or throws on uncaught exception).
+     */
+    Outcome handle(List<Entry<E>> entries, FeedContext ctx) throws Exception {
+        return handling(() -> {
+            FeedSpec.PageHandler<E> pageHandler = spec.pageHandler();
+            if (pageHandler != null) {
+                return Objects.requireNonNull(pageHandler.handle(List.copyOf(entries), ctx), "onPage returned null Outcome");
+            }
+            FeedSpec.EntryHandler<E> entryHandler = Objects.requireNonNull(spec.entryHandler(), "entryHandler");
+            boolean anyHandled = false;
+            for (Entry<E> entry : entries) {
+                Outcome outcome = Objects.requireNonNull(entryHandler.handle(entry, ctx), "onEntry returned null Outcome");
+                if (outcome instanceof Outcome.Ok) {
+                    anyHandled = true;
+                } else if (outcome instanceof Outcome.Skip) {
+                    // intentionally skipped
+                } else {
+                    return outcome;
+                }
+            }
+            return anyHandled ? Outcome.ok() : Outcome.skip();
+        });
+    }
+
+    void deadLetter(Entry<E> entry, Exception error, FeedContext ctx) throws Exception {
+        FeedSpec.DeadLetterHandler<E> handler = spec.deadLetterHandler();
+        if (handler != null) {
+            handling(() -> {
+                handler.onDeadLetter(entry, error, ctx);
+                return Outcome.ok();
+            });
+        }
     }
 
     @FunctionalInterface
     private interface Handling {
-        void run() throws Exception;
+        Outcome run() throws Exception;
     }
 
-    private void handling(Handling work) throws Exception {
-        ScopedValue.where(HANDLING, name).<@Nullable Void, Exception>call(() -> {
-            work.run();
-            return null;
-        });
+    private Outcome handling(Handling work) throws Exception {
+        return ScopedValue.where(HANDLING, name).call(work::run);
     }
 
     void onReset(String partition) {
-        handler.onReset(partition);
+        spec.onResetFn().accept(partition);
     }
 
-    /** True for the feed of a {@link FeedSink}, which sends events instead of handling entries. */
+    /** True for the feed of a {@link FeedSink}, which relays published events. */
     boolean isRelay() {
-        return handler instanceof RelayHandler<?>;
+        return relay != null;
     }
 
-    /** Sends a relay's events. Runs before the transaction that moves the cursor; does nothing for other feeds. */
+    /** Sends an external (non-transactional) relay's events before the commit transaction opens. */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    void sendIfRelay(List<E> entries) throws Exception {
-        if (!entries.isEmpty() && handler instanceof RelayHandler relay) {
-            relay.send(entries);
+    void sendIfExternalRelay(List<Entry<E>> entries) throws Exception {
+        if (!entries.isEmpty() && relay != null && !relay.isTransactional()) {
+            List raw = entries.stream().map(Entry::value).toList();
+            relay.sendExternal(raw);
         }
     }
 
@@ -373,7 +470,7 @@ public final class Feed<E> {
         }
         boolean backward = direction.startsBackward();
         String at = locate(partition,
-            backward || (handler instanceof RelayHandler<?> relay && relay.startAt() == StartAt.LATEST) ? Position.LATEST : Position.BEGINNING);
+            backward || (relay != null && relay.startAt() == StartAt.LATEST) ? Position.LATEST : Position.BEGINNING);
         return new FeedStore.Start(name, partition, at, null, backward ? at : null, false, null, null);
     }
 

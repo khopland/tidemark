@@ -12,11 +12,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.tidemark.DedupScope;
-import io.github.khopland.tidemark.FeedContext;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedDirection;
-import io.github.khopland.tidemark.FeedHandler;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.PoisonPolicy;
@@ -51,7 +51,7 @@ final class ContinuousBackwardFeedTest {
         List<String> processed = new CopyOnWriteArrayList<>();
 
         ContBackFeed feed = new ContBackFeed(source, processed);
-        try (Feeds feeds = tester.node(b -> b.handler(feed))) {
+        try (Feeds feeds = tester.node(b -> b.definition(feed))) {
 
             // Burst 1 (3 pages of 2): newest-first 6..1 -> keeps p1:6, p2:5, p3:4
             drainFeedBurst(feeds, "cont-back");
@@ -97,7 +97,7 @@ final class ContinuousBackwardFeedTest {
     void lastingKeysAreAlsoKeptForBurstsOfOnePage() throws Exception {
         MemoryFeed<String> source = MemoryFeed.of();
         List<String> processed = new CopyOnWriteArrayList<>();
-        try (Feeds feeds = tester.node(b -> b.handler(new LastingBackFeed(source, processed)))) {
+        try (Feeds feeds = tester.node(b -> b.definition(new LastingBackFeed(source, processed)))) {
             drainFeedBurst(feeds, "lasting-back"); // the first scan ends where the source was at the start
             for (List<String> burst : List.of(List.of("p1:1", "p2:2"), List.of("p1:3", "p3:4"), List.of("p3:5"))) {
                 source.append(burst);
@@ -118,14 +118,14 @@ final class ContinuousBackwardFeedTest {
         crashing.hooks.put("p3:3", () -> {
             throw new IllegalStateException("crashed");
         });
-        try (Feeds feeds1 = tester.node(b -> b.handler(crashing))) {
+        try (Feeds feeds1 = tester.node(b -> b.definition(crashing))) {
             tester.read(feeds1);
             assertThat(processed).containsExactly("p1:6", "p2:5");
             assertThat(seenKeyCount(true, "crash-back")).isEqualTo(2);
         }
 
         // Pod 2 starts fresh against the same database (no in-memory state from Pod 1) and finishes the burst
-        try (Feeds feeds2 = tester.node(b -> b.handler(new CrashBackFeed(source, processed)))) {
+        try (Feeds feeds2 = tester.node(b -> b.definition(new CrashBackFeed(source, processed)))) {
             drainFeedBurst(feeds2, "crash-back");
             // Older p1:4, p2:2, p1:1 are still deduplicated; only unseen p3:3 is emitted!
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:3");
@@ -144,7 +144,7 @@ final class ContinuousBackwardFeedTest {
         MemoryFeed<String> source = MemoryFeed.of();
         List<String> processed = new CopyOnWriteArrayList<>();
 
-        try (Feeds feeds = tester.node(b -> b.handler(new EmptyBackFeed(source, processed)))) {
+        try (Feeds feeds = tester.node(b -> b.definition(new EmptyBackFeed(source, processed)))) {
 
             // Initial empty scan completes cleanly and transitions to idle
             drainFeedBurst(feeds, "empty-back");
@@ -182,7 +182,7 @@ final class ContinuousBackwardFeedTest {
             tester.dataSource(), "cont_jdbc_events", "id", rs -> rs.getString("k") + ":" + rs.getString("v"));
         List<String> jdbcSeen = new CopyOnWriteArrayList<>();
 
-        try (Feeds feeds = tester.node(b -> b.handler(new JdbcBackFeed(jdbcSource, jdbcSeen)))) {
+        try (Feeds feeds = tester.node(b -> b.definition(new JdbcBackFeed(jdbcSource, jdbcSeen)))) {
 
             // JDBC initial burst: 3..1 collapsed to a:3, b:2
             drainFeedBurst(feeds, "jdbc-cont-back");
@@ -207,7 +207,7 @@ final class ContinuousBackwardFeedTest {
         List<String> ok = new CopyOnWriteArrayList<>();
         List<String> dlq = new CopyOnWriteArrayList<>();
 
-        try (Feeds feeds = tester.node(b -> b.handler(new PoisonBackFeed(source, ok, dlq)))) {
+        try (Feeds feeds = tester.node(b -> b.definition(new PoisonBackFeed(source, ok, dlq)))) {
             drainFeedBurst(feeds, "poison-back");
             assertThat(dlq).containsExactly("p1:poison");
             assertThat(ok).containsExactly("p2:ok", "p1:older");
@@ -233,7 +233,7 @@ final class ContinuousBackwardFeedTest {
         void run() throws Exception;
     }
 
-    private abstract static class BackFeed implements FeedHandler<String> {
+    private abstract static class BackFeed implements FeedDefinition<String> {
         private final MemoryFeed<String> source;
         private final List<String> processed;
         /** Run before an entry is processed. */
@@ -244,30 +244,21 @@ final class ContinuousBackwardFeedTest {
             this.processed = processed;
         }
 
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
+        void configure(FeedOptions.Builder options) {
             options.pageSize(2).pollInterval(Duration.ofSeconds(10)).dedupScope(DedupScope.RUN);
         }
 
         @Override
-        public String dedupKey(String entry) {
-            return entry.substring(0, entry.indexOf(':'));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) throws Exception {
-            hooks.getOrDefault(entry, () -> {}).run();
-            processed.add(entry);
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(getClass())
+                .from(source)
+                .direction(FeedDirection.BACKWARD)
+                .options(this::configure)
+                .dedupBy(e -> e.value().substring(0, e.value().indexOf(':')))
+                .forEach((entry, _) -> {
+                    hooks.getOrDefault(entry.value(), () -> {}).run();
+                    processed.add(entry.value());
+                });
         }
     }
 
@@ -285,7 +276,7 @@ final class ContinuousBackwardFeedTest {
         }
 
         @Override
-        public void configure(FeedOptions.Builder options) {
+        void configure(FeedOptions.Builder options) {
             options.pageSize(10).dedupScope(DedupScope.PERSISTENT);
         }
     }
@@ -305,7 +296,7 @@ final class ContinuousBackwardFeedTest {
     }
 
     @FeedName("jdbc-cont-back")
-    private static final class JdbcBackFeed implements FeedHandler<JdbcRow<String>> {
+    private static final class JdbcBackFeed implements FeedDefinition<JdbcRow<String>> {
         private final JdbcFeedSource<String> source;
         private final List<String> out;
 
@@ -315,34 +306,21 @@ final class ContinuousBackwardFeedTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(10)).dedupScope(DedupScope.RUN);
-        }
-
-        @Override
-        public String dedupKey(JdbcRow<String> entry) {
-            String v = entry.value();
-            return v.substring(0, v.indexOf(':'));
-        }
-
-        @Override
-        public void onEntry(JdbcRow<String> entry, FeedContext ctx) {
-            out.add(entry.value());
+        public FeedSpec<JdbcRow<String>> spec() {
+            return FeedSpec.of(JdbcBackFeed.class)
+                .from(source)
+                .direction(FeedDirection.BACKWARD)
+                .options(o -> o.pageSize(2).pollInterval(Duration.ofSeconds(10)).dedupScope(DedupScope.RUN))
+                .dedupBy(e -> {
+                    String v = e.value().value();
+                    return v.substring(0, v.indexOf(':'));
+                })
+                .forEach((entry, _) -> out.add(entry.value().value()));
         }
     }
 
     @FeedName("poison-back")
-    private static final class PoisonBackFeed implements FeedHandler<String> {
+    private static final class PoisonBackFeed implements FeedDefinition<String> {
         private final MemoryFeed<String> source;
         private final List<String> ok;
         private final List<String> dlq;
@@ -354,39 +332,22 @@ final class ContinuousBackwardFeedTest {
         }
 
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2)
-                .pollInterval(Duration.ofSeconds(10))
-                .dedupScope(DedupScope.RUN)
-                .poisonPolicy(PoisonPolicy.DEAD_LETTER);
-        }
-
-        @Override
-        public String dedupKey(String entry) {
-            return entry.substring(0, entry.indexOf(':'));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            if (entry.endsWith(":poison")) {
-                throw new IllegalArgumentException("poison");
-            }
-            ok.add(entry);
-        }
-
-        @Override
-        public void onDeadLetter(String entry, Exception error, FeedContext ctx) {
-            dlq.add(entry);
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(PoisonBackFeed.class)
+                .from(source)
+                .direction(FeedDirection.BACKWARD)
+                .options(o -> o.pageSize(2)
+                    .pollInterval(Duration.ofSeconds(10))
+                    .dedupScope(DedupScope.RUN)
+                    .poisonPolicy(PoisonPolicy.DEAD_LETTER))
+                .dedupBy(e -> e.value().substring(0, e.value().indexOf(':')))
+                .forEach((entry, _) -> {
+                    if (entry.value().endsWith(":poison")) {
+                        throw new IllegalArgumentException("poison");
+                    }
+                    ok.add(entry.value());
+                })
+                .onDeadLetter((entry, _, _) -> dlq.add(entry.value()));
         }
     }
 }

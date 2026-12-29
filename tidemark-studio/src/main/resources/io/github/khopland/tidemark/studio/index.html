@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tidemark Studio</title>
+<style>
+  :root {
+    --bg:#0b1120; --surface:#111827; --card:#172033; --fg:#f1f5f9; --muted:#94a3b8;
+    --border:#26334d; --ok:#10b981; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8;
+    --code:#090d16; --btn:#1e293b; --btn-hover:#2d3c56;
+  }
+  [data-theme="light"] {
+    --bg:#f8fafc; --surface:#ffffff; --card:#ffffff; --fg:#0f172a; --muted:#64748b;
+    --border:#e2e8f0; --ok:#059669; --warn:#d97706; --err:#dc2626; --accent:#0284c7;
+    --code:#f1f5f9; --btn:#f1f5f9; --btn-hover:#e2e8f0;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--fg); font-size:13.5px; }
+  .shell { max-width:1280px; margin:0 auto; padding:20px 24px 60px; }
+  header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; padding-bottom:16px; border-bottom:1px solid var(--border); margin-bottom:18px; }
+  .brand { display:flex; align-items:center; gap:10px; }
+  .logo { width:30px; height:30px; border-radius:8px; background:linear-gradient(135deg,#0ea5e9,#10b981); display:grid; place-items:center; font-weight:800; color:#fff; font-size:15px; }
+  h1 { margin:0; font-size:18px; letter-spacing:-0.02em; }
+  .sub { font-size:12px; color:var(--muted); margin-top:2px; }
+  .bar-right { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .badge { padding:3px 10px; border-radius:999px; font-size:11px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; }
+  .UP { background:rgba(16,185,129,.16); color:var(--ok); }
+  .DEGRADED { background:rgba(245,158,11,.16); color:var(--warn); }
+  .DOWN, .STOPPED { background:rgba(239,68,68,.16); color:var(--err); }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-bottom:16px; }
+  .kpi { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }
+  .kpi-l { font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); font-weight:600; }
+  .kpi-v { font-size:22px; font-weight:800; margin-top:4px; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:14px; }
+  .search { background:var(--card); color:var(--fg); border:1px solid var(--border); border-radius:8px; padding:7px 12px; font-size:13px; min-width:240px; }
+  .pills { display:flex; gap:6px; flex-wrap:wrap; }
+  .pill { background:var(--btn); color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:5px 12px; font-size:12px; font-weight:600; cursor:pointer; }
+  .pill.active { background:var(--accent); color:#fff; border-color:transparent; }
+  .dag-box { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px 16px; margin-bottom:16px; display:none; }
+  .dag-title { font-size:11px; font-weight:700; text-transform:uppercase; color:var(--muted); margin-bottom:8px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(360px,1fr)); gap:14px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; transition:border-color .15s; }
+  .card:hover { border-color:var(--accent); }
+  .card-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+  .name { font-weight:700; font-size:15px; cursor:pointer; }
+  .meta { font-size:12px; color:var(--muted); margin-bottom:10px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; margin-bottom:10px; }
+  th, td { text-align:left; padding:6px 6px; border-bottom:1px solid var(--border); }
+  th { color:var(--muted); font-size:10.5px; text-transform:uppercase; letter-spacing:.03em; }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px; }
+  .actions { display:flex; gap:6px; flex-wrap:wrap; }
+  button { background:var(--btn); color:var(--fg); border:1px solid var(--border); border-radius:7px; padding:5px 10px; font-size:12px; font-weight:600; cursor:pointer; }
+  button:hover { background:var(--btn-hover); }
+  button.primary { background:var(--accent); color:#fff; border-color:transparent; }
+  button.danger { color:var(--err); }
+  .err-text { color:var(--err); font-size:11.5px; word-break:break-word; }
+  /* Drawer */
+  .overlay { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; justify-content:flex-end; z-index:50; }
+  .overlay.open { display:flex; }
+  .drawer { width:min(620px,94vw); height:100%; background:var(--surface); border-left:1px solid var(--border); padding:20px; overflow-y:auto; display:flex; flex-direction:column; gap:14px; }
+  .drawer-head { display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:12px; }
+  .tabs { display:flex; gap:6px; border-bottom:1px solid var(--border); padding-bottom:8px; }
+  .tab { background:transparent; border:none; color:var(--muted); padding:6px 10px; border-radius:6px; cursor:pointer; font-weight:600; }
+  .tab.active { background:var(--btn); color:var(--fg); }
+  pre { background:var(--code); border:1px solid var(--border); border-radius:8px; padding:10px; overflow-x:auto; font-size:11.5px; margin:0; }
+  .toast { position:fixed; bottom:18px; right:18px; background:var(--card); border:1px solid var(--accent); padding:10px 14px; border-radius:8px; font-size:12.5px; display:none; z-index:100; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">T</div>
+      <div>
+        <h1>Tidemark Studio</h1>
+        <div id="sub" class="sub">Connecting to Postgres feed runtime...</div>
+      </div>
+    </div>
+    <div class="bar-right">
+      <span id="health" class="badge">...</span>
+      <button onclick="toggleTheme()">Theme</button>
+      <button class="primary" onclick="refresh()">Refresh</button>
+    </div>
+  </header>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="dag-box" id="dag-box">
+    <div class="dag-title">Feed Topology DAG</div>
+    <div id="dag"></div>
+  </div>
+
+  <div class="controls">
+    <input id="search" class="search" placeholder="Filter feeds... (press /)" oninput="render()" />
+    <div class="pills">
+      <button class="pill active" onclick="setFilter('all', this)">All</button>
+      <button class="pill" onclick="setFilter('failing', this)">Failing</button>
+      <button class="pill" onclick="setFilter('paused', this)">Paused</button>
+      <button class="pill" onclick="setFilter('dlq', this)">Has DLQ</button>
+    </div>
+  </div>
+
+  <div id="feeds" class="grid"></div>
+</div>
+
+<div id="overlay" class="overlay" onclick="if(event.target===this)closeDrawer()">
+  <div class="drawer">
+    <div class="drawer-head">
+      <div>
+        <h2 id="d-title" style="margin:0;font-size:17px"></h2>
+        <div id="d-sub" class="sub"></div>
+      </div>
+      <button onclick="closeDrawer()">Close</button>
+    </div>
+    <div class="tabs">
+      <button class="tab active" onclick="setDrawerTab('dlq', this)">Dead Letters</button>
+      <button class="tab" onclick="setDrawerTab('peek', this)">Peek Cursor</button>
+      <button class="tab" onclick="setDrawerTab('shadow', this)">Shadow Diffs</button>
+      <button class="tab" onclick="setDrawerTab('ops', this)">Seek &amp; Reset</button>
+    </div>
+    <div id="d-body"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let state = { health:'...', schema:'', feeds:[] };
+let filter = 'all';
+let drawerFeed = null;
+let drawerTab = 'dlq';
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  setTimeout(() => t.style.display = 'none', 2600);
+}
+function toggleTheme() {
+  const light = document.documentElement.getAttribute('data-theme') === 'light';
+  document.documentElement.setAttribute('data-theme', light ? 'dark' : 'light');
+}
+function setFilter(f, btn) {
+  filter = f;
+  document.querySelectorAll('.pill').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  render();
+}
+async function act(feed, action, q='') {
+  const r = await fetch(`api/feeds/${encodeURIComponent(feed)}/${action}${q}`, { method:'POST' });
+  const d = await r.json();
+  toast(d.ok ? `${feed}: ${action} ok` : `Error: ${d.error}`);
+  await refresh();
+  if (drawerFeed === feed) await loadDrawer();
+}
+async function refresh() {
+  const res = await fetch('api/overview');
+  state = await res.json();
+  render();
+}
+function render() {
+  const h = document.getElementById('health');
+  h.textContent = state.health;
+  h.className = 'badge ' + state.health;
+  document.getElementById('sub').textContent = `Schema: ${state.schema} · ${state.feeds.length} feeds · Auto-refresh 3s`;
+
+  let parts = 0, ingested = 0, lag = 0, dlq = 0, failing = 0;
+  for (const f of state.feeds) {
+    dlq += f.deadLetters;
+    for (const p of f.partitions) {
+      parts++;
+      ingested += p.ingested;
+      if (p.lag != null) lag += p.lag;
+      if (p.failures > 0) failing++;
+    }
+  }
+  document.getElementById('kpis').innerHTML = [
+    ['Feeds', state.feeds.length],
+    ['Partitions', parts],
+    ['Total Ingested', ingested.toLocaleString()],
+    ['Total Lag', lag.toLocaleString()],
+    ['Dead Letters', dlq],
+    ['Failing Partitions', failing]
+  ].map(([l, v]) => `<div class="kpi"><div class="kpi-l">${l}</div><div class="kpi-v">${v}</div></div>`).join('');
+
+  renderDag();
+
+  const q = document.getElementById('search').value.trim().toLowerCase();
+  const visible = state.feeds.filter(f => {
+    if (q && !f.name.toLowerCase().includes(q)) return false;
+    if (filter === 'paused') return f.paused || f.partitions.some(p => p.paused);
+    if (filter === 'dlq') return f.deadLetters > 0;
+    if (filter === 'failing') return f.partitions.some(p => p.failures > 0);
+    return true;
+  });
+
+  document.getElementById('feeds').innerHTML = visible.map(f => `
+    <div class="card">
+      <div class="card-head">
+        <span class="name" onclick="openDrawer('${f.name}')">${f.name}</span>
+        <span class="badge ${f.paused ? 'DEGRADED' : f.partitions.some(p=>p.failures>0) ? 'DOWN' : 'UP'}">${f.paused ? 'PAUSED' : f.partitions.some(p=>p.failures>0) ? 'FAILING' : 'ACTIVE'}</span>
+      </div>
+      <div class="meta">Direction: ${f.direction} · DLQ: <strong>${f.deadLetters}</strong>${f.upstreams.length ? ' · Upstream: ' + f.upstreams.join(', ') : ''}</div>
+      <table>
+        <thead><tr><th>Partition</th><th>Ingested</th><th>Lag</th><th>Failures</th></tr></thead>
+        <tbody>${f.partitions.map(p => `
+          <tr>
+            <td class="mono">${p.name}</td>
+            <td>${p.ingested.toLocaleString()}</td>
+            <td>${p.lag ?? '—'}</td>
+            <td>${p.failures}</td>
+          </tr>
+          ${p.lastError ? `<tr><td colspan="4" class="err-text">${p.lastError}</td></tr>` : ''}
+        `).join('')}</tbody>
+      </table>
+      <div class="actions">
+        <button onclick="openDrawer('${f.name}')">Inspect</button>
+        <button onclick="act('${f.name}','poll')">Poll</button>
+        ${f.paused
+          ? `<button class="primary" onclick="act('${f.name}','resume')">Resume</button>`
+          : `<button onclick="act('${f.name}','pause')">Pause</button>`}
+        ${f.deadLetters > 0 ? `<button class="primary" onclick="act('${f.name}','retry-dead-letters')">Retry ${f.deadLetters} DLQ</button>` : ''}
+      </div>
+    </div>
+  `).join('') || '<div class="sub">No feeds match the current filter.</div>';
+}
+
+function renderDag() {
+  const edges = [];
+  for (const f of state.feeds) {
+    for (const u of f.upstreams) edges.push([u, f.name]);
+  }
+  const box = document.getElementById('dag-box');
+  if (!edges.length) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  const nodes = [...new Set(edges.flat())];
+  const w = Math.max(400, nodes.length * 170);
+  const pos = Object.fromEntries(nodes.map((n, i) => [n, { x: 85 + i * 165, y: 42 }]));
+  let svg = `<svg viewBox="0 0 ${w} 84" width="100%" height="84"><defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="var(--accent)"/></marker></defs>`;
+  for (const [a, b] of edges) {
+    svg += `<line x1="${pos[a].x+58}" y1="42" x2="${pos[b].x-62}" y2="42" stroke="var(--accent)" stroke-width="2" marker-end="url(#a)"/>`;
+  }
+  for (const n of nodes) {
+    svg += `<rect x="${pos[n].x-58}" y="22" width="116" height="40" rx="8" fill="var(--surface)" stroke="var(--border)"/>`;
+    svg += `<text x="${pos[n].x}" y="46" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">${n}</text>`;
+  }
+  svg += `</svg>`;
+  document.getElementById('dag').innerHTML = svg;
+}
+
+function openDrawer(feed) {
+  drawerFeed = feed;
+  document.getElementById('d-title').textContent = feed;
+  document.getElementById('overlay').classList.add('open');
+  loadDrawer();
+}
+function closeDrawer() {
+  drawerFeed = null;
+  document.getElementById('overlay').classList.remove('open');
+}
+function setDrawerTab(t, btn) {
+  drawerTab = t;
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  loadDrawer();
+}
+async function loadDrawer() {
+  if (!drawerFeed) return;
+  const f = state.feeds.find(x => x.name === drawerFeed);
+  document.getElementById('d-sub').textContent = f ? `${f.direction} · ${f.partitions.length} partition(s) · ${f.deadLetters} dead letter(s)` : '';
+  const body = document.getElementById('d-body');
+  if (drawerTab === 'dlq') {
+    const letters = await (await fetch(`api/feeds/${encodeURIComponent(drawerFeed)}/dead-letters?limit=50`)).json();
+    body.innerHTML = letters.length ? letters.map(d => `
+      <div class="card" style="margin-bottom:8px">
+        <div class="card-head"><span class="mono">#${d.id} · p/${d.partition} · cursor=${d.cursor ?? '—'}</span><span class="sub">${d.failedAt}</span></div>
+        <div class="err-text" style="margin-bottom:8px">${d.error}</div>
+        <div class="actions">
+          ${d.retryable ? `<button class="primary" onclick="act('${drawerFeed}','retry-dead-letter/${d.id}')">Retry</button>` : ''}
+          <button class="danger" onclick="act('${drawerFeed}','discard-dead-letter/${d.id}')">Discard</button>
+        </div>
+      </div>
+    `).join('') : '<div class="sub">No dead letters.</div>';
+  } else if (drawerTab === 'peek') {
+    const p = await (await fetch(`api/feeds/${encodeURIComponent(drawerFeed)}/peek?limit=10`)).json();
+    body.innerHTML = p.error
+      ? `<div class="err-text">${p.error}</div>`
+      : `<div class="meta mono">partition=${p.partition} · from=${p.from} · next=${p.next} · more=${p.more}</div><pre>${p.entries.map((e,i)=>`[${i+1}] ${e}`).join('\n') || '(empty)'}</pre>`;
+  } else if (drawerTab === 'shadow') {
+    const diffs = await (await fetch(`api/feeds/${encodeURIComponent(drawerFeed)}/shadow-diffs?limit=50`)).json();
+    body.innerHTML = diffs.length ? diffs.map(d => `
+      <div class="card" style="margin-bottom:8px">
+        <div class="meta mono">vs ${d.baseline} · p/${d.partition} · cursor=${d.cursor ?? '—'}</div>
+        <pre>baseline: ${d.baselineHash}\nshadow:   ${d.shadowHash}${d.detail ? '\ndetail:   ' + d.detail : ''}</pre>
+      </div>
+    `).join('') : '<div class="sub">No shadow divergences recorded.</div>';
+  } else {
+    body.innerHTML = `
+      <div class="card">
+        <div class="meta">Seek or reset <strong>${drawerFeed}</strong> across all partitions.</div>
+        <div class="actions">
+          <button onclick="act('${drawerFeed}','seek','?position=BEGINNING')">Seek BEGINNING</button>
+          <button onclick="act('${drawerFeed}','seek','?position=LATEST')">Seek LATEST</button>
+          <button class="danger" onclick="act('${drawerFeed}','reset')">Reset Feed</button>
+        </div>
+      </div>`;
+  }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
+    e.preventDefault();
+    document.getElementById('search').focus();
+  } else if (e.key === 'Escape') {
+    closeDrawer();
+  }
+});
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

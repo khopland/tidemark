@@ -11,12 +11,8 @@ import java.util.List;
 import java.util.Random;
 import java.util.stream.IntStream;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedName;
-import io.github.khopland.tidemark.FeedOptions;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
-import io.github.khopland.tidemark.source.FeedSource;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -43,7 +39,7 @@ final class ManyNodesTest {
         private Feeds feeds = start();
 
         private Feeds start() {
-            return tester.node(network, builder -> builder.handler(new Copy()).readInBackground(true)
+            return tester.node(network, builder -> builder.spec(copy()).readInBackground(true)
                 .lease(Duration.ofMillis(500)).shutdownTimeout(Duration.ofMillis(200)));
         }
 
@@ -114,26 +110,17 @@ final class ManyNodesTest {
         }
     }
 
-    @FeedName("copy")
-    private final class Copy implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(7).concurrency(4).pollInterval(Duration.ofMillis(5))
-                .retryBackoff(Duration.ofMillis(10), Duration.ofMillis(50));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) throws SQLException {
-            try (PreparedStatement insert = ctx.connection().prepareStatement("INSERT INTO seen (partition, entry) VALUES (?, ?)")) {
-                insert.setString(1, ctx.partition());
-                insert.setInt(2, Integer.parseInt(entry));
-                insert.executeUpdate();
-            }
-        }
+    private FeedSpec<String> copy() {
+        return FeedSpec.named("copy")
+            .from(source)
+            .options(options -> options.pageSize(7).concurrency(4).pollInterval(Duration.ofMillis(5))
+                .retryBackoff(Duration.ofMillis(10), Duration.ofMillis(50)))
+            .forEach((entry, ctx) -> {
+                try (PreparedStatement insert = ctx.connection().prepareStatement("INSERT INTO seen (partition, entry) VALUES (?, ?)")) {
+                    insert.setString(1, ctx.partition());
+                    insert.setInt(2, Integer.parseInt(entry.value()));
+                    insert.executeUpdate();
+                }
+            });
     }
 }

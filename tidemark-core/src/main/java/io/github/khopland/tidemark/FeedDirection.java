@@ -11,7 +11,7 @@ public enum FeedDirection {
 
     /**
      * Reads forward from {@link io.github.khopland.tidemark.source.CursorSource#beginning} until
-     * caught up ({@code !page.more()}) or {@link FeedHandler#stopWhen} matches, then marks each partition completed.
+     * caught up ({@code !page.more()}) or {@link FeedSpec#stopWhen} matches, then marks each partition completed.
      */
     FORWARD_ONCE,
 
@@ -26,14 +26,14 @@ public enum FeedDirection {
 
     /**
      * Reads backward once from {@link io.github.khopland.tidemark.source.SeeksToLatest#latest} until
-     * reaching the beginning ({@code !page.more()}) or {@link FeedHandler#stopWhen} matches, then marks each
+     * reaching the beginning ({@code !page.more()}) or {@link FeedSpec#stopWhen} matches, then marks each
      * partition completed. Requires a {@link io.github.khopland.tidemark.source.ReverseCursorSource}.
      */
     BACKWARD_ONCE,
 
     /**
      * Scans backward from {@link io.github.khopland.tidemark.source.SeeksToLatest#latest} until
-     * reaching the beginning or {@link FeedHandler#stopWhen} matches, then switches seamlessly to continuous
+     * reaching the beginning or {@link FeedSpec#stopWhen} matches, then switches seamlessly to continuous
      * forward reading starting from the initial latest cursor. Requires a
      * {@link io.github.khopland.tidemark.source.ReverseCursorSource}.
      */

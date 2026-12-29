@@ -1,9 +1,9 @@
 package io.github.khopland.tidemark;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -11,9 +11,9 @@ import java.util.function.Function;
 import org.jspecify.annotations.Nullable;
 
 /**
- * What {@link FeedHandler#onEntry(Object, FeedContext)} and {@link FeedHandler#onPage(List, FeedContext)} write with. SQL on
- * {@link #connection()} commits together with the feed's new position, or, for an
- * {@link io.github.khopland.tidemark.source.AckSource}, before the deliveries are acknowledged.
+ * Transactional context passed to feed handlers. SQL executed on {@link #connection()},
+ * {@link #update(String, Object...)}, or {@link #beforeCommit(SqlWork)} commits atomically with
+ * the feed's cursor advance (or before broker acknowledgement for {@link io.github.khopland.tidemark.source.AckSource} feeds).
  */
 public final class FeedContext {
 
@@ -58,6 +58,33 @@ public final class FeedContext {
             return tx.forHandler();
         } catch (SQLException e) {
             throw new FeedException("Failed to open a connection for a feed", e);
+        }
+    }
+
+    /**
+     * Convenience helper to execute a parameterized {@code INSERT}, {@code UPDATE}, or {@code DELETE}
+     * inside the page's transaction.
+     */
+    public int update(String sql, @Nullable Object... args) throws SQLException {
+        Objects.requireNonNull(sql, "sql");
+        try (PreparedStatement ps = connection().prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) {
+                ps.setObject(i + 1, args[i]);
+            }
+            return ps.executeUpdate();
+        }
+    }
+
+    /**
+     * Convenience helper to execute a parameterized SQL statement inside the page's transaction.
+     */
+    public boolean execute(String sql, @Nullable Object... args) throws SQLException {
+        Objects.requireNonNull(sql, "sql");
+        try (PreparedStatement ps = connection().prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) {
+                ps.setObject(i + 1, args[i]);
+            }
+            return ps.execute();
         }
     }
 

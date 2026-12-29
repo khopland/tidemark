@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Tidemark 2.0 Architecture
+- **Declarative Pipeline API (`FeedSpec`, `FeedDefinition`, `Entry<E>`, sealed `Outcome`):** replaces `FeedHandler<E>` with an immutable pipeline DSL supporting `filter`, `dedupBy`, `coalesceBy`, `keyBy` + `parallelLanes`, `mapAsync` (virtual-thread async enrichment outside DB transactions), `clusterRateLimit`, `classifyErrors`, and explicit `Outcome` (`Ok`, `Skip`, `RetryAfter`, `DeadLetter`, `Pause`).
+- **Convenient SQL helpers on `FeedContext`:** `ctx.update(sql, args...)` and `ctx.execute(sql, args...)`.
+- **`TransactionalSink<E>`:** allows local Postgres sinks (such as Varde or DB projections) to commit atomically inside the sink's cursor-advance transaction.
+- **Adaptive Hybrid `LISTEN/NOTIFY` (`WakeMode.AUTO_LISTEN`):** opt-in single-connection multiplexed Postgres `LISTEN` per JVM for sub-10ms cross-node wakeups with automatic fallback to polling behind transaction poolers.
+- **Schema Evolution (`UpcasterRegistry`):** versioned payload upcaster chains (`v1 -> v2 -> v3`) applied transparently before decoding published events.
+- **Cluster-wide Token-Bucket Rate Limiting & Shadow Feeds (`V003__rate_limits_and_shadow.sql`):** Postgres-backed rate limits (`clusterRateLimit`), shadow divergence tracking (`recordShadowDiff`, `shadowDiffs`), and `promoteShadow(...)`.
+- **`tidemark-cdc`:** native PostgreSQL logical replication (`pgoutput`) `PostgresCdcSource` with `Lsn` cursors and leased slot failover.
+- **`tidemark-web`:** added `WebhookSink` (Standard Webhooks HMAC-SHA256 signing + per-endpoint circuit breaker), `WebhookIngress` (durable 202 webhook receiver), and `CloudEventsFormat` (CloudEvents 1.0 JSON batch format).
+- **`tidemark-studio`:** zero-dependency embeddable Ops UI and JSON API (`TidemarkStudio`), mountable via `StudioEndpoints.routes(...)`.
+- **`tidemark-spring-boot-starter`:** Spring Boot DevTools integration (fast restart timings, optional dead-letter auto-retry on restart, loopback-only local Studio UI, and opt-in loopback-only local Debug MCP).
+
 The first version. It began as the feed modules of Varde, and differs from Varde 0.3.0 in this:
 
 - Feeds need no task queue. A lease on each partition's row decides which node reads it.

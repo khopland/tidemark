@@ -7,14 +7,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-import io.github.khopland.tidemark.FeedContext;
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedHandler;
-import io.github.khopland.tidemark.FeedOptions;
 import io.github.khopland.tidemark.FeedPublication;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.PoisonPolicy;
 import io.github.khopland.tidemark.PublishedFeed;
-import io.github.khopland.tidemark.source.FeedSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
@@ -36,26 +33,19 @@ final class WithVardeTest {
     interface OrderEvents extends PublishedFeed<String> {}
 
     /** Pushes a task for each order, with the position of the feed. */
-    private final class Orders implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.poisonPolicy(PoisonPolicy.DEAD_LETTER);
-        }
-
-        @Override
-        public void onEntry(String order, FeedContext ctx) throws Exception {
-            Varde.Pusher tasks = varde.on(ctx.connection());
-            tasks.push(TaskDraft.of(Shipping.class, order, order));
-            ctx.afterCommit(tasks::afterCommit);
-            if (order.startsWith("bad")) {
-                throw new IllegalArgumentException(order);
-            }
-        }
+    private FeedSpec<String> orders() {
+        return FeedSpec.named("orders")
+            .from(source)
+            .options(options -> options.poisonPolicy(PoisonPolicy.DEAD_LETTER))
+            .forEach((entry, ctx) -> {
+                String order = entry.value();
+                Varde.Pusher tasks = varde.on(ctx.connection());
+                tasks.push(TaskDraft.of(Shipping.class, order, order));
+                ctx.afterCommit(tasks::afterCommit);
+                if (order.startsWith("bad")) {
+                    throw new IllegalArgumentException(order);
+                }
+            });
     }
 
     /** Appends an event for each order, with the completion of the task. */
@@ -80,7 +70,7 @@ final class WithVardeTest {
     private final List<String> shipped = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(feeds -> feeds.handler(new Orders())
+    final FeedTester tester = FeedTester.of(feeds -> feeds.spec(orders())
         .publish(FeedPublication.of(OrderEvents.class).to("list", events -> events.stream().map(FeedEvent::key).forEach(shipped::add))));
 
     private Varde varde;

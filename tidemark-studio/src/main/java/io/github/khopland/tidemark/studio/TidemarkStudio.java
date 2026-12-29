@@ -1,0 +1,314 @@
+package io.github.khopland.tidemark.studio;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+import io.github.khopland.tidemark.DeadLetter;
+import io.github.khopland.tidemark.Feed;
+import io.github.khopland.tidemark.FeedClient;
+import io.github.khopland.tidemark.FeedHealth;
+import io.github.khopland.tidemark.FeedStatus;
+import io.github.khopland.tidemark.Feeds;
+import io.github.khopland.tidemark.PartitionStatus;
+import io.github.khopland.tidemark.PeekPage;
+import io.github.khopland.tidemark.Position;
+import io.github.khopland.tidemark.ShadowDiff;
+import io.github.khopland.tidemark.UnknownFeedException;
+
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Zero-dependency, framework-agnostic embeddable Ops Console for {@link Feeds}.
+ *
+ * <p>Mount behind your application's authentication (or auto-mounted on {@code localhost} when
+ * Spring Boot DevTools is active). Never opens a port of its own.
+ */
+public final class TidemarkStudio {
+
+    public static final class Response {
+        private final int status;
+        private final String contentType;
+        private final byte[] body;
+
+        public Response(int status, String contentType, byte[] body) {
+            this.status = status;
+            this.contentType = Objects.requireNonNull(contentType, "contentType");
+            this.body = Objects.requireNonNull(body, "body");
+        }
+
+        public int status() { return status; }
+        public String contentType() { return contentType; }
+        public byte[] body() { return body; }
+    }
+
+    private static final String HTML = "text/html; charset=utf-8";
+    private static final String JSON = "application/json; charset=utf-8";
+    private static final byte[] UI_BYTES = loadUi();
+
+    private final Feeds feeds;
+
+    public TidemarkStudio(Feeds feeds) {
+        this.feeds = Objects.requireNonNull(feeds, "feeds");
+    }
+
+    /**
+     * Handles an HTTP request relative to the studio mount prefix (for example {@code /},
+     * {@code /api/overview}, {@code /api/feeds/orders/pause}).
+     */
+    public Response handle(String method, String relativePath, Map<String, String> query) {
+        String path = normalize(relativePath);
+        try {
+            if ("GET".equalsIgnoreCase(method)) {
+                if ("/".equals(path) || "/index.html".equals(path)) {
+                    return new Response(200, HTML, UI_BYTES);
+                }
+                if ("/api/overview".equals(path)) {
+                    return json(200, overviewJson());
+                }
+                if (path.startsWith("/api/feeds/")) {
+                    String rest = path.substring("/api/feeds/".length());
+                    int slash = rest.indexOf('/');
+                    if (slash > 0) {
+                        String feed = rest.substring(0, slash);
+                        String sub = rest.substring(slash + 1);
+                        if ("dead-letters".equals(sub)) {
+                            int limit = parseInt(query.get("limit"), 100);
+                            return json(200, deadLettersJson(feeds.feed(feed).deadLetters(limit)));
+                        }
+                        if ("shadow-diffs".equals(sub)) {
+                            int limit = parseInt(query.get("limit"), 100);
+                            return json(200, shadowDiffsJson(feeds.shadowDiffs(feed, limit)));
+                        }
+                        if ("peek".equals(sub)) {
+                            int limit = parseInt(query.get("limit"), 10);
+                            String partition = query.get("partition");
+                            String cursor = query.get("cursor");
+                            FeedClient<?> client = feeds.feed(feed);
+                            if (partition != null && !partition.isBlank()) {
+                                client = client.partition(partition);
+                            }
+                            Position pos = cursor == null || cursor.isBlank() ? Position.CURRENT : parsePosition(cursor);
+                            PeekPage<?> page = client.peek(pos, limit);
+                            return json(200, peekJson(page));
+                        }
+                    }
+                }
+                return json(404, "{\"error\":\"Not found\"}");
+            }
+            if ("POST".equalsIgnoreCase(method) && path.startsWith("/api/feeds/")) {
+                String rest = path.substring("/api/feeds/".length());
+                int slash = rest.indexOf('/');
+                if (slash > 0) {
+                    String feed = rest.substring(0, slash);
+                    String action = rest.substring(slash + 1);
+                    String actor = Objects.requireNonNullElse(query.get("by"), "studio");
+                    String reason = Objects.requireNonNullElse(query.get("reason"), "Paused from Tidemark Studio");
+                    return switch (action) {
+                        case "pause" -> {
+                            feeds.feed(feed).pause(reason, actor);
+                            yield json(200, "{\"ok\":true,\"action\":\"pause\"}");
+                        }
+                        case "resume" -> {
+                            feeds.feed(feed).resume();
+                            yield json(200, "{\"ok\":true,\"action\":\"resume\"}");
+                        }
+                        case "poll" -> {
+                            feeds.feed(feed).pollNow();
+                            yield json(200, "{\"ok\":true,\"action\":\"poll\"}");
+                        }
+                        case "reset" -> {
+                            feeds.feed(feed).reset();
+                            yield json(200, "{\"ok\":true,\"action\":\"reset\"}");
+                        }
+                        case "seek" -> {
+                            Position target = parsePosition(Objects.requireNonNullElse(query.get("position"), "BEGINNING"));
+                            feeds.feed(feed).seek(target);
+                            yield json(200, "{\"ok\":true,\"action\":\"seek\"}");
+                        }
+                        case "retry-dead-letters" -> {
+                            int retried = feeds.feed(feed).retryDeadLetters();
+                            yield json(200, "{\"ok\":true,\"retried\":" + retried + "}");
+                        }
+                        default -> {
+                            if (action.startsWith("retry-dead-letter/")) {
+                                long id = Long.parseLong(action.substring("retry-dead-letter/".length()));
+                                boolean retried = feeds.feed(feed).retryDeadLetter(id);
+                                yield json(200, "{\"ok\":true,\"retried\":" + retried + "}");
+                            }
+                            if (action.startsWith("discard-dead-letter/")) {
+                                long id = Long.parseLong(action.substring("discard-dead-letter/".length()));
+                                feeds.feed(feed).discardDeadLetter(id);
+                                yield json(200, "{\"ok\":true,\"discarded\":" + id + "}");
+                            }
+                            yield json(404, "{\"error\":\"Unknown action\"}");
+                        }
+                    };
+                }
+            }
+            return json(405, "{\"error\":\"Method not allowed\"}");
+        } catch (UnknownFeedException e) {
+            return json(404, "{\"error\":\"" + esc(e.getMessage()) + "\"}");
+        } catch (Exception e) {
+            return json(500, "{\"error\":\"" + esc(Objects.requireNonNullElse(e.getMessage(), e.toString())) + "\"}");
+        }
+    }
+
+    private static Position parsePosition(String raw) {
+        return switch (raw.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "BEGINNING" -> Position.BEGINNING;
+            case "LATEST" -> Position.LATEST;
+            case "CURRENT" -> Position.CURRENT;
+            default -> Position.cursor(raw);
+        };
+    }
+
+    private String overviewJson() {
+        FeedHealth health = feeds.health();
+        List<FeedStatus> statuses = feeds.isRunning() ? feeds.admin().statuses() : List.of();
+        Map<String, Set<String>> upstreams = feeds.feeds().stream()
+            .collect(java.util.stream.Collectors.toMap(Feed::name, Feed::upstreamFeeds));
+        StringBuilder sb = new StringBuilder(1024);
+        sb.append("{\"health\":\"").append(health.status()).append('"');
+        sb.append(",\"running\":").append(feeds.isRunning());
+        sb.append(",\"schema\":\"").append(esc(feeds.schema())).append('"');
+        sb.append(",\"feeds\":[");
+        for (int i = 0; i < statuses.size(); i++) {
+            if (i > 0) sb.append(',');
+            FeedStatus s = statuses.get(i);
+            sb.append("{\"name\":\"").append(esc(s.feed())).append('"');
+            sb.append(",\"paused\":").append(s.paused());
+            sb.append(",\"direction\":\"").append(s.direction()).append('"');
+            sb.append(",\"deadLetters\":").append(s.deadLetters());
+            sb.append(",\"upstreams\":[");
+            int u = 0;
+            for (String up : upstreams.getOrDefault(s.feed(), Set.of())) {
+                if (u++ > 0) sb.append(',');
+                sb.append('"').append(esc(up)).append('"');
+            }
+            sb.append("],\"partitions\":[");
+            List<PartitionStatus> parts = s.partitions();
+            for (int j = 0; j < parts.size(); j++) {
+                if (j > 0) sb.append(',');
+                PartitionStatus p = parts.get(j);
+                sb.append("{\"name\":\"").append(esc(p.partition())).append('"');
+                sb.append(",\"paused\":").append(p.paused());
+                sb.append(",\"ingested\":").append(p.itemsIngested());
+                sb.append(",\"rejected\":").append(p.itemsRejected());
+                sb.append(",\"failures\":").append(p.failures());
+                sb.append(",\"lag\":").append(p.lag() != null ? p.lag() : "null");
+                sb.append(",\"cursor\":").append(p.cursor() != null ? "\"" + esc(p.cursor()) + "\"" : "null");
+                sb.append(",\"lastError\":").append(p.lastError() != null ? "\"" + esc(p.lastError()) + "\"" : "null");
+                sb.append('}');
+            }
+            sb.append("]}");
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private static String peekJson(PeekPage<?> page) {
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("{\"partition\":\"").append(esc(page.partition())).append('"');
+        sb.append(",\"from\":\"").append(esc(page.cursor())).append('"');
+        sb.append(",\"next\":\"").append(esc(page.nextCursor())).append('"');
+        sb.append(",\"more\":").append(page.more());
+        sb.append(",\"entries\":[");
+        List<?> entries = page.entries();
+        for (int i = 0; i < entries.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append('"').append(esc(String.valueOf(entries.get(i)))).append('"');
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private static String deadLettersJson(List<DeadLetter> letters) {
+        StringBuilder sb = new StringBuilder(letters.size() * 160 + 8);
+        sb.append('[');
+        for (int i = 0; i < letters.size(); i++) {
+            if (i > 0) sb.append(',');
+            DeadLetter d = letters.get(i);
+            sb.append("{\"id\":").append(d.id());
+            sb.append(",\"partition\":\"").append(esc(d.partition())).append('"');
+            sb.append(",\"cursor\":").append(d.cursor() != null ? "\"" + esc(d.cursor()) + "\"" : "null");
+            sb.append(",\"retryable\":").append(d.retryable());
+            sb.append(",\"error\":\"").append(esc(d.error())).append('"');
+            sb.append(",\"failedAt\":\"").append(d.failedAt()).append("\"}");
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    private static String shadowDiffsJson(List<ShadowDiff> diffs) {
+        StringBuilder sb = new StringBuilder(diffs.size() * 160 + 8);
+        sb.append('[');
+        for (int i = 0; i < diffs.size(); i++) {
+            if (i > 0) sb.append(',');
+            ShadowDiff d = diffs.get(i);
+            sb.append("{\"id\":").append(d.id());
+            sb.append(",\"baseline\":\"").append(esc(d.baselineFeed())).append('"');
+            sb.append(",\"partition\":\"").append(esc(d.partition())).append('"');
+            sb.append(",\"cursor\":").append(d.cursor() != null ? "\"" + esc(d.cursor()) + "\"" : "null");
+            sb.append(",\"baselineHash\":\"").append(esc(d.baselineHash())).append('"');
+            sb.append(",\"shadowHash\":\"").append(esc(d.shadowHash())).append('"');
+            sb.append(",\"detail\":").append(d.detail() != null ? "\"" + esc(d.detail()) + "\"" : "null");
+            sb.append(",\"detectedAt\":\"").append(d.detectedAt()).append("\"}");
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    private static Response json(int status, String body) {
+        return new Response(status, JSON, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String normalize(String path) {
+        if (path.isEmpty()) return "/";
+        return path.startsWith("/") ? path : "/" + path;
+    }
+
+    private static int parseInt(@Nullable String raw, int fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            return Math.clamp(Integer.parseInt(raw.trim()), 1, 1_000);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static String esc(@Nullable String s) {
+        if (s == null) return "";
+        StringBuilder out = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20) out.append(String.format("\\u%04x", (int) c));
+                    else out.append(c);
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    private static byte[] loadUi() {
+        try (InputStream in = TidemarkStudio.class.getResourceAsStream("/io/github/khopland/tidemark/studio/index.html")) {
+            if (in == null) {
+                throw new IllegalStateException("Missing Tidemark Studio index.html resource");
+            }
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to load Tidemark Studio UI", e);
+        }
+    }
+}

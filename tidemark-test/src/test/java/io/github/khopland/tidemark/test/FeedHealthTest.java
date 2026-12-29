@@ -7,13 +7,13 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import io.github.khopland.tidemark.FeedContext;
-import io.github.khopland.tidemark.FeedHandler;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedHealth;
 import io.github.khopland.tidemark.FeedHealth.Kind;
 import io.github.khopland.tidemark.FeedHealth.Problem;
 import io.github.khopland.tidemark.FeedHealth.Status;
 import io.github.khopland.tidemark.FeedHealthAction;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.FeedSource;
@@ -30,17 +30,16 @@ final class FeedHealthTest {
     private final MemoryFeed<String> source = MemoryFeed.of();
     private final AtomicBoolean broken = new AtomicBoolean();
 
-    private final class OrdersFeed implements FeedHandler<String> {
+    private final class OrdersFeed implements FeedDefinition<String> {
         @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            if (broken.get()) {
-                throw new IllegalStateException("no such customer");
-            }
+        public FeedSpec<String> spec() {
+            return FeedSpec.of(OrdersFeed.class)
+                .from(source)
+                .forEach((_, _) -> {
+                    if (broken.get()) {
+                        throw new IllegalStateException("no such customer");
+                    }
+                });
         }
     }
 
@@ -70,7 +69,7 @@ final class FeedHealthTest {
 
     @Test
     void theEffectWaitsForTheGracePeriod() {
-        Feeds feeds = tester.node(builder -> builder.handler(new OrdersFeed()).overrideFeedOptions("orders",
+        Feeds feeds = tester.node(builder -> builder.definition(new OrdersFeed()).overrideFeedOptions("orders",
             o -> o.healthOnError(FeedHealthAction.DEGRADED).healthGracePeriod(Duration.ofMinutes(5))));
         fail(feeds);
         assertThat(feeds.health().status()).isEqualTo(Status.UP);
@@ -90,7 +89,7 @@ final class FeedHealthTest {
         assertThat(health().problems()).extracting(Problem::partition, Problem::kind, Problem::effect, Problem::detail)
             .containsExactly(tuple(null, Kind.PAUSED, FeedHealthAction.IGNORE, "kari: broker maintenance"));
 
-        Feeds strict = tester.node(builder -> builder.handler(new OrdersFeed())
+        Feeds strict = tester.node(builder -> builder.definition(new OrdersFeed())
             .overrideFeedOptions("orders", o -> o.healthOnPause(FeedHealthAction.DOWN)));
         assertThat(strict.health().status()).isEqualTo(Status.DOWN);
         tester.feed("orders").resume();
@@ -109,16 +108,8 @@ final class FeedHealthTest {
             }
             return Set.of("eu");
         }, CursorCodec.number(), _ -> MemoryFeed.of());
-        final class RemoteFeed implements FeedHandler<String> {
-            @Override
-            public FeedSource source() {
-                return remote;
-            }
-
-            @Override
-            public void onEntry(String entry, FeedContext ctx) {}
-        }
-        Feeds feeds = tester.node(builder -> builder.handler(new RemoteFeed()));
+        Feeds feeds = tester.node(builder -> builder.spec(
+            FeedSpec.named("remote").from(remote).forEach((_, _) -> {})));
         assertThat(feeds.health().status()).isEqualTo(Status.DOWN);
         assertThat(feeds.health().problems()).singleElement().satisfies(problem -> {
             assertThat(problem.partition()).isNull();
@@ -144,7 +135,7 @@ final class FeedHealthTest {
 
     @Test
     void feedsThatDoNotRunAreStopped() {
-        try (Feeds feeds = Feeds.builder(tester.dataSource()).handler(new OrdersFeed()).build()) {
+        try (Feeds feeds = Feeds.builder(tester.dataSource()).definition(new OrdersFeed()).build()) {
             assertThat(feeds.health().status()).isEqualTo(Status.STOPPED);
         }
         tester.feeds().close();

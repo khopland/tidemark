@@ -6,12 +6,14 @@ import java.util.Objects;
 import javax.sql.DataSource;
 
 import io.github.khopland.tidemark.EventCodecs;
-import io.github.khopland.tidemark.FeedHandler;
+import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedObserver;
 import io.github.khopland.tidemark.FeedPublication;
+import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.JacksonEventCodecs;
 import io.github.khopland.tidemark.TransactionBinding;
+import io.github.khopland.tidemark.UpcasterRegistry;
 
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -32,9 +34,9 @@ import org.springframework.transaction.ConfigurableTransactionManager;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Makes the {@link Feeds} of the application from its {@link FeedHandler}, {@link FeedPublication} and {@link FeedObserver}
- * beans, and starts and stops them with it. Each {@link io.github.khopland.tidemark.PublishedFeed} interface in the
- * application's packages becomes a bean, and what is appended to it in a {@code @Transactional} method commits with that.
+ * Makes the {@link Feeds} of the application from its {@link FeedSpec}, {@link FeedDefinition},
+ * {@link FeedPublication}, {@link UpcasterRegistry} and {@link FeedObserver} beans, and starts and
+ * stops them with it.
  */
 @AutoConfiguration(
     after = TidemarkObservabilityAutoConfiguration.class,
@@ -64,12 +66,13 @@ public class TidemarkAutoConfiguration {
     @ConditionalOnMissingBean
     public Feeds feeds(
         TidemarkProperties properties, BeanFactory beans, ObjectProvider<EventCodecs> codecs,
+        ObjectProvider<UpcasterRegistry> upcasters,
         ObjectProvider<TransactionBinding> transactions, ObjectProvider<FeedObserver> observers, ObjectProvider<FeedsCustomizer> customizers
     ) {
         String name = properties.dataSource();
         DataSource dataSource = name != null ? beans.getBean(name, DataSource.class) : beans.getBean(DataSource.class);
         while (dataSource instanceof TransactionAwareDataSourceProxy proxy) {
-            dataSource = Objects.requireNonNull(proxy.getTargetDataSource()); // the feeds have transactions of their own
+            dataSource = Objects.requireNonNull(proxy.getTargetDataSource());
         }
         DataSource own = dataSource;
         Feeds.Builder builder = Feeds.builder(own)
@@ -79,7 +82,9 @@ public class TidemarkAutoConfiguration {
             .lease(properties.lease())
             .shutdownTimeout(properties.shutdownTimeout())
             .keeperInterval(properties.keeperInterval())
+            .wakeMode(properties.wakeMode())
             .codecs(codecs.getIfAvailable(() -> EventCodecs.PLAIN))
+            .upcasters(upcasters.getIfAvailable(UpcasterRegistry::empty))
             .transactions(transactions.getIfAvailable(() -> new SpringTransactionBinding(own)))
             .context(JdbcTemplate.class, ctx -> new JdbcTemplate(only(ctx.connection())))
             .context(JdbcClient.class, ctx -> JdbcClient.create(only(ctx.connection())))
@@ -94,14 +99,17 @@ public class TidemarkAutoConfiguration {
         return new SingleConnectionDataSource(connection, true);
     }
 
-    /** Not when the {@link Feeds} are made, since handlers may append to published feeds, which need the {@link Feeds}. */
     @Bean
     SmartInitializingSingleton tidemarkRegistrar(
-        Feeds feeds, ObjectProvider<FeedHandler<?>> handlers, ObjectProvider<FeedPublication<?>> publications,
+        Feeds feeds,
+        ObjectProvider<FeedSpec<?>> specs,
+        ObjectProvider<FeedDefinition<?>> definitions,
+        ObjectProvider<FeedPublication<?>> publications,
         ObjectProvider<ConfigurableTransactionManager> transactionManagers
     ) {
         return () -> {
-            handlers.orderedStream().forEach(feeds::register);
+            specs.orderedStream().forEach(feeds::register);
+            definitions.orderedStream().forEach(feeds::register);
             publications.orderedStream().forEach(feeds::register);
             transactionManagers.stream().forEach(SpringTransactionBinding::watch);
         };

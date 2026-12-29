@@ -45,7 +45,9 @@
   <modules>
     <module>tidemark-bom</module>
     <module>tidemark-core</module>
+    <module>tidemark-cdc</module>
     <module>tidemark-web</module>
+    <module>tidemark-studio</module>
     <module>tidemark-test</module>
     <module>tidemark-kafka</module>
     <module>tidemark-micrometer</module>
@@ -88,7 +90,17 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-cdc</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.tidemark</groupId>
         <artifactId>tidemark-web</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-studio</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
