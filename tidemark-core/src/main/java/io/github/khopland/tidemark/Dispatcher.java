@@ -3,7 +3,6 @@ package io.github.khopland.tidemark;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -165,10 +164,15 @@ final class Dispatcher {
         return Math.max(MIN_WAIT_MILLIS, wait);
     }
 
-    /** How many more partitions of each of these feeds this node may read, without those that are full. */
+    /** How many more partitions of each of these feeds this node may read, ordered by {@link Priority} (highest first). */
     private Map<String, Integer> rooms(Collection<String> names) {
-        Map<String, Integer> rooms = new HashMap<>();
-        names.forEach(name -> rooms.put(name, Objects.requireNonNull(feeds.get(name)).options().concurrency()));
+        List<Feed<?>> ordered = new ArrayList<>(names.size());
+        for (String name : names) {
+            ordered.add(Objects.requireNonNull(feeds.get(name)));
+        }
+        ordered.sort((a, b) -> Integer.compare(b.priority().weight(), a.priority().weight()));
+        Map<String, Integer> rooms = new java.util.LinkedHashMap<>();
+        ordered.forEach(feed -> rooms.put(feed.name(), feed.options().concurrency()));
         leases.values().forEach(held -> rooms.computeIfPresent(held.row().feed(), (_, room) -> room - 1));
         rooms.values().removeIf(room -> room <= 0);
         return rooms;

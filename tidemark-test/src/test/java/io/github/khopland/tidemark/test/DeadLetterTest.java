@@ -15,7 +15,6 @@ import java.util.stream.IntStream;
 
 import io.github.khopland.tidemark.DeadLetter;
 import io.github.khopland.tidemark.FeedClient;
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedDirection;
 import io.github.khopland.tidemark.FeedException;
 import io.github.khopland.tidemark.FeedHistoryEntry;
@@ -84,7 +83,7 @@ final class DeadLetterTest {
     }
 
     /** Handles numbers, but not those that are broken, and never takes one below zero. */
-    private abstract static class Numbered implements FeedDefinition<Integer> {
+    private abstract static class Numbered {
         final Numbers source = new Numbers();
         final Set<Integer> broken = ConcurrentHashMap.newKeySet();
         final List<Integer> handled = new CopyOnWriteArrayList<>();
@@ -108,8 +107,7 @@ final class DeadLetterTest {
                 });
         }
 
-        @Override
-        public FeedSpec<Integer> spec() {
+        FeedSpec<Integer> spec() {
             return baseSpec();
         }
     }
@@ -142,9 +140,8 @@ final class DeadLetterTest {
     }
 
     @FeedName("queue")
-    private record Queue(MemoryQueue<String> queue) implements FeedDefinition<String> {
-        @Override
-        public FeedSpec<String> spec() {
+    private record Queue(MemoryQueue<String> queue) {
+        FeedSpec<String> spec() {
             return FeedSpec.of(Queue.class)
                 .from(queue)
                 .options(o -> o.poisonPolicy(PoisonPolicy.DEAD_LETTER))
@@ -164,7 +161,8 @@ final class DeadLetterTest {
     final FeedTester tester = FeedTester.of(builder -> {
         backward.source.last.set(12);
         backward.broken.addAll(List.of(3, 11));
-        builder.keeperInterval(Duration.ofMillis(50)).definitions(List.of(forward, backward, deduplicated, careful, queue));
+        builder.keeperInterval(Duration.ofMillis(50))
+            .specs(List.of(forward.spec(), backward.spec(), deduplicated.spec(), careful.spec(), queue.spec()));
     });
 
     private FeedClient<?> read(String feed) {

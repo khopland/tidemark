@@ -70,7 +70,7 @@ class FeedLagTest {
         FeedSpec<String> spec = FeedSpec.named(name)
             .from(new Source())
             .forEach((_, _) -> {});
-        return new Feed<>(name, spec, FeedOptions.builder().build(), null, null);
+        return new Feed<>(name, spec, FeedOptions.builder().build(), null);
     }
 
     /** A partition at 7, or the feed's own row if {@code partition} is empty. */

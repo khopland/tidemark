@@ -25,7 +25,8 @@ public final class FeedSchema {
     /** A script, which can be run again. It notes in {@code feed_schema_version} that it has run. */
     public record Script(int version, String name, String sql) {}
 
-    private static final List<String> NAMES = List.of("V001__feeds", "V002__dead_letters", "V003__rate_limits_and_shadow");
+    private static final List<String> NAMES = List.of(
+        "V001__feeds", "V002__dead_letters", "V003__rate_limits_and_shadow", "V004__key_parking");
     private static final Pattern NAME = Pattern.compile("[a-z_][a-z0-9_]{0,62}");
     private static final int OLDEST_POSTGRES = 15;
     private static final long LOCK = 0x6665_6564_6d61_726bL; // "tidemark"
@@ -41,8 +42,7 @@ public final class FeedSchema {
     }
 
     /**
-     * Creates the schema and its tables, or updates them. Several nodes may do it at once. The tables that Varde 0.3.0 made
-     * for its feeds are taken over with all that is in them.
+     * Creates the schema and its tables, or updates them. Several nodes may do it at once.
      */
     public static void migrate(DataSource dataSource, String schema) {
         List<Script> scripts = scripts(schema);

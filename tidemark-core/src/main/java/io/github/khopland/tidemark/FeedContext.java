@@ -26,12 +26,14 @@ public final class FeedContext {
     private final FeedRow row;
     private final FeedTx tx;
     private final Map<Class<?>, Function<FeedContext, ?>> makers;
+    private final @Nullable FeedLogs logs;
     private final Map<Class<?>, Object> made = new HashMap<>();
 
-    FeedContext(FeedRow row, FeedTx tx, Map<Class<?>, Function<FeedContext, ?>> makers) {
+    FeedContext(FeedRow row, FeedTx tx, Map<Class<?>, Function<FeedContext, ?>> makers, @Nullable FeedLogs logs) {
         this.row = row;
         this.tx = tx;
         this.makers = makers;
+        this.logs = logs;
     }
 
     /** The name of the feed. */
@@ -86,6 +88,19 @@ public final class FeedContext {
             }
             return ps.execute();
         }
+    }
+
+    /**
+     * Appends {@code event} to a local {@link PublishedFeed} atomically inside this page's Postgres
+     * transaction, waking downstream readers after commit.
+     */
+    public <T> void publish(Class<? extends PublishedFeed<T>> target, @Nullable String key, T event) {
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(event, "event");
+        if (logs == null) {
+            throw new IllegalStateException("Published feeds are not available in this context");
+        }
+        logs.append(connection(), null, target, Map.of(), java.util.Collections.singletonList(key), java.util.List.of(event));
     }
 
     /**

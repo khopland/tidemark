@@ -61,7 +61,7 @@ record FeedStep<E>(
         CursorCodec<C> codec = source.cursors();
         FeedDirection direction = feed.direction();
         String partition = row.partition();
-        int max = feed.options().pageSize();
+        int max = feed.effectivePageSize();
         boolean bursts = direction == FeedDirection.BACKWARD;
         ReverseCursorSource<E, C> reverse = feed.readsBackward(row.scanned()) ? feed.source(ReverseCursorSource.class) : null;
         String at = Objects.requireNonNull(row.cursor(), "cursor");

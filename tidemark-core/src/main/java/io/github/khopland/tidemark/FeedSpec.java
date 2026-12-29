@@ -104,6 +104,29 @@ public final class FeedSpec<E> {
     /** Automated shadow/canary configuration. */
     record ShadowConfig<E>(String baselineFeed, boolean dryRunRollback, @Nullable ShadowComparator<E> comparator) {}
 
+    /** Scheduling, backpressure, and parallel commit tuning knobs. */
+    record Tuning(Priority priority, Backpressure backpressure, int commitLanes, KeyErrorPolicy keyErrorPolicy) {
+        static final Tuning DEFAULT = new Tuning(Priority.NORMAL, Backpressure.none(), 1, KeyErrorPolicy.FAIL_PAGE);
+    }
+
+    /** A conditional route entry for {@link #route(Route[])}. */
+    public record Route<E>(Predicate<Entry<E>> predicate, EntryHandler<E> handler) {
+        public Route {
+            Objects.requireNonNull(predicate, "predicate");
+            Objects.requireNonNull(handler, "handler");
+        }
+    }
+
+    /** Creates a conditional route for {@link #route(Route[])}. */
+    public static <E> Route<E> when(Predicate<Entry<E>> predicate, EntryHandler<E> handler) {
+        return new Route<>(predicate, handler);
+    }
+
+    /** Creates a catch-all fallback route for {@link #route(Route[])}. */
+    public static <E> Route<E> otherwise(EntryHandler<E> handler) {
+        return new Route<>(_ -> true, handler);
+    }
+
     private final String name;
     private final FeedSource source;
     private final FeedDirection direction;
@@ -124,6 +147,7 @@ public final class FeedSpec<E> {
     private final Set<String> upstreamFeeds;
     private final List<Consumer<FeedOptions.Builder>> optionConfigurers;
     private final @Nullable ShadowConfig<E> shadowConfig;
+    private final Tuning tuning;
 
     private FeedSpec(
         String name,
@@ -145,7 +169,8 @@ public final class FeedSpec<E> {
         Consumer<String> onReset,
         Set<String> upstreamFeeds,
         List<Consumer<FeedOptions.Builder>> optionConfigurers,
-        @Nullable ShadowConfig<E> shadowConfig
+        @Nullable ShadowConfig<E> shadowConfig,
+        Tuning tuning
     ) {
         this.name = Feed.checkName(Objects.requireNonNull(name, "name"), "FeedSpec");
         this.source = Objects.requireNonNull(source, "source");
@@ -170,6 +195,13 @@ public final class FeedSpec<E> {
         this.upstreamFeeds = Set.copyOf(upstreamFeeds);
         this.optionConfigurers = List.copyOf(optionConfigurers);
         this.shadowConfig = shadowConfig;
+        this.tuning = Objects.requireNonNull(tuning, "tuning");
+    }
+
+    private FeedSpec<E> withTuning(Tuning nextTuning) {
+        return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
+            parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, nextTuning);
     }
 
     /** Starts building a {@link FeedSpec} with an explicit persisted name. */
@@ -179,7 +211,7 @@ public final class FeedSpec<E> {
 
     /** Starts building a {@link FeedSpec} whose name is derived from {@code owner} (respecting {@link FeedName}). */
     public static Named of(Class<?> owner) {
-        return new Named(Feed.checkName(Names.of(Objects.requireNonNull(owner, "owner"), FeedDefinition.class), owner.getName()));
+        return new Named(Feed.checkName(Names.of(Objects.requireNonNull(owner, "owner"), FeedSpec.class), owner.getName()));
     }
 
     /** Intermediate step after naming a feed, before binding its source. */
@@ -230,7 +262,7 @@ public final class FeedSpec<E> {
                 name, source, FeedDirection.FORWARD,
                 null, null, null, null, null, 1, List.of(), null,
                 ErrorClassifier.defaults(), null, null, null,
-                (_, _) -> false, _ -> {}, Set.of(), List.of(), null
+                (_, _) -> false, _ -> {}, Set.of(), List.of(), null, Tuning.DEFAULT
             );
         }
     }
@@ -242,7 +274,7 @@ public final class FeedSpec<E> {
     public FeedSpec<E> direction(FeedDirection direction) {
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Filters entries in memory before deduplication and database work. Composes with prior filters. */
@@ -270,7 +302,7 @@ public final class FeedSpec<E> {
         };
         return new FeedSpec<>(name, source, direction, combined, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Enables deduplication keyed by {@code keyFn}. Returning null bypasses dedup for that entry. */
@@ -278,7 +310,7 @@ public final class FeedSpec<E> {
         Objects.requireNonNull(keyFn, "keyFn");
         return new FeedSpec<>(name, source, direction, pageFilter, keyFn, coalescer, stopWhenFn, this.keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /**
@@ -290,7 +322,7 @@ public final class FeedSpec<E> {
         Objects.requireNonNull(reducer, "reducer");
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, new Coalescer<>(keyFn, reducer),
             stopWhenFn, this.keyFn, parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler,
-            deadLetterHandler, stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            deadLetterHandler, stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Ends the current pass at the first entry matching {@code predicate} (cursor-backed feeds only). */
@@ -298,7 +330,7 @@ public final class FeedSpec<E> {
         Objects.requireNonNull(predicate, "predicate");
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, predicate, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /**
@@ -309,7 +341,7 @@ public final class FeedSpec<E> {
         Objects.requireNonNull(keyFn, "keyFn");
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /**
@@ -319,7 +351,7 @@ public final class FeedSpec<E> {
     public FeedSpec<E> parallelLanes(int lanes) {
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             lanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /**
@@ -341,21 +373,21 @@ public final class FeedSpec<E> {
             (Predicate<Entry<T>>) (Predicate<?>) stopWhenFn,
             (Function<Entry<T>, @Nullable String>) (Function<?, ?>) keyFn,
             Math.max(parallelLanes, concurrency), nextSteps, rateLimit, errorClassifier,
-            null, null, null, stopOnError, onReset, upstreamFeeds, optionConfigurers, null);
+            null, null, null, stopOnError, onReset, upstreamFeeds, optionConfigurers, null, tuning);
     }
 
     /** Limits polls across the entire cluster to {@code permits} per {@code period} using Postgres token-bucket state. */
     public FeedSpec<E> clusterRateLimit(int permits, Duration period) {
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, new RateLimit(permits, period), errorClassifier, entryHandler, pageHandler,
-            deadLetterHandler, stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            deadLetterHandler, stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Customizes how exceptions are classified into transient retries vs. permanent poison entries. */
     public FeedSpec<E> classifyErrors(ErrorClassifier classifier) {
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, Objects.requireNonNull(classifier, "classifier"),
-            entryHandler, pageHandler, deadLetterHandler, stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            entryHandler, pageHandler, deadLetterHandler, stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Sets the per-entry handler returning an explicit {@link Outcome}. */
@@ -363,7 +395,7 @@ public final class FeedSpec<E> {
         Objects.requireNonNull(handler, "handler");
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, handler, null, deadLetterHandler,
-            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Convenience per-entry handler for side effects that always return {@link Outcome#ok()}. */
@@ -380,7 +412,7 @@ public final class FeedSpec<E> {
         Objects.requireNonNull(handler, "handler");
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, null, handler, deadLetterHandler,
-            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Convenience batch page handler returning void (treated as {@link Outcome#ok()}). */
@@ -397,7 +429,7 @@ public final class FeedSpec<E> {
         Objects.requireNonNull(handler, "handler");
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, handler,
-            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Fatal-error predicate; returning true pauses the failing partition instead of retrying. */
@@ -405,7 +437,7 @@ public final class FeedSpec<E> {
         Objects.requireNonNull(predicate, "predicate");
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            predicate, onReset, upstreamFeeds, optionConfigurers, shadowConfig);
+            predicate, onReset, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Callback invoked for each partition when {@link FeedClient#reset()} runs. */
@@ -413,7 +445,7 @@ public final class FeedSpec<E> {
         Objects.requireNonNull(callback, "callback");
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, callback, upstreamFeeds, optionConfigurers, shadowConfig);
+            stopOnError, callback, upstreamFeeds, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Declares upstream feed names for automatic DAG topology &amp; lineage in Studio and tracing. */
@@ -424,7 +456,7 @@ public final class FeedSpec<E> {
         }
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, onReset, merged, optionConfigurers, shadowConfig);
+            stopOnError, onReset, merged, optionConfigurers, shadowConfig, tuning);
     }
 
     /** Synchronous entry transformation stage executed before the handler runs. */
@@ -440,7 +472,7 @@ public final class FeedSpec<E> {
         next.add(configurer);
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, onReset, upstreamFeeds, next, shadowConfig);
+            stopOnError, onReset, upstreamFeeds, next, shadowConfig, tuning);
     }
 
     /** Shortcut for {@code options(o -> o.pageSize(pageSize))}. */
@@ -503,7 +535,7 @@ public final class FeedSpec<E> {
         boolean rollback = shadowConfig == null || shadowConfig.dryRunRollback();
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
-            stopOnError, onReset, merged, optionConfigurers, new ShadowConfig<>(baseline, rollback, comparator));
+            stopOnError, onReset, merged, optionConfigurers, new ShadowConfig<>(baseline, rollback, comparator), tuning);
     }
 
     /**
@@ -517,12 +549,115 @@ public final class FeedSpec<E> {
         return new FeedSpec<>(name, source, direction, pageFilter, dedupKeyFn, coalescer, stopWhenFn, keyFn,
             parallelLanes, asyncSteps, rateLimit, errorClassifier, entryHandler, pageHandler, deadLetterHandler,
             stopOnError, onReset, upstreamFeeds, optionConfigurers,
-            new ShadowConfig<>(shadowConfig.baselineFeed(), dryRunRollback, shadowConfig.comparator()));
+            new ShadowConfig<>(shadowConfig.baselineFeed(), dryRunRollback, shadowConfig.comparator()), tuning);
     }
 
     /** Shortcut for {@code options(o -> o.retryBackoff(first, max))}. */
     public FeedSpec<E> retryBackoff(Duration first, Duration max) {
         return options(o -> o.retryBackoff(first, max));
+    }
+
+    /** Sets the fair-share scheduling {@link Priority} on the {@link Dispatcher} (default {@link Priority#NORMAL}). */
+    public FeedSpec<E> priority(Priority priority) {
+        Objects.requireNonNull(priority, "priority");
+        return withTuning(new Tuning(priority, tuning.backpressure(), tuning.commitLanes(), tuning.keyErrorPolicy()));
+    }
+
+    /** Configures adaptive page-size {@link Backpressure} (for example {@link Backpressure#aimd()}). */
+    public FeedSpec<E> backpressure(Backpressure backpressure) {
+        Objects.requireNonNull(backpressure, "backpressure");
+        return withTuning(new Tuning(tuning.priority(), backpressure, tuning.commitLanes(), tuning.keyErrorPolicy()));
+    }
+
+    /**
+     * Number of key-sharded virtual lanes used to execute and commit Postgres transactions concurrently
+     * within a single partition (default 1). Requires {@link #keyBy(Function)} when greater than 1.
+     */
+    public FeedSpec<E> commitLanes(int lanes) {
+        if (lanes < 1) {
+            throw new IllegalArgumentException("commitLanes must be >= 1, not " + lanes);
+        }
+        return withTuning(new Tuning(tuning.priority(), tuning.backpressure(), lanes, tuning.keyErrorPolicy()));
+    }
+
+    /**
+     * Configures how errors on a shard key are handled ({@link KeyErrorPolicy#PARK_KEY} prevents a
+     * failing key from head-of-line blocking other keys on the same partition). Requires {@link #keyBy(Function)}.
+     */
+    public FeedSpec<E> onKeyError(KeyErrorPolicy policy) {
+        Objects.requireNonNull(policy, "policy");
+        return withTuning(new Tuning(tuning.priority(), tuning.backpressure(), tuning.commitLanes(), policy));
+    }
+
+    /** Declarative sink terminal: delivers each page of entries to {@code sink}. */
+    public FeedSpec<E> to(FeedSink<E> sink) {
+        Objects.requireNonNull(sink, "sink");
+        Function<Entry<E>, FeedEvent<E>> toEvent = entry -> {
+            java.time.Instant ts = entry.timestamp() != null ? entry.timestamp() : java.time.Instant.now();
+            String k = keyFn != null ? keyFn.apply(entry) : entry.cursor();
+            java.util.UUID id = entry.cursor() != null
+                ? java.util.UUID.nameUUIDFromBytes((name + ":" + entry.partition() + ":" + entry.cursor()).getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                : java.util.UUID.randomUUID();
+            return new FeedEvent<>(name, 0L, id, k, entry.value(), "object", new byte[0], entry.headers(), ts, ts);
+        };
+        if (sink instanceof TransactionalSink<E> txSink) {
+            return onPage((entries, ctx) -> {
+                txSink.send(entries.stream().map(toEvent).toList(), ctx);
+                return Outcome.ok();
+            });
+        }
+        return onPage((entries, _) -> {
+            sink.send(entries.stream().map(toEvent).toList());
+            return Outcome.ok();
+        });
+    }
+
+    /**
+     * Declarative feed-to-feed publisher: maps each entry and appends it atomically to {@code target}
+     * inside the page's Postgres transaction.
+     */
+    public <T> FeedSpec<E> publishTo(Class<? extends PublishedFeed<T>> target, Function<Entry<E>, T> mapper) {
+        return publishTo(target, e -> keyFn != null ? keyFn.apply(e) : null, mapper);
+    }
+
+    /**
+     * Declarative feed-to-feed publisher with an explicit event key extractor, committing atomically
+     * inside the page's Postgres transaction.
+     */
+    public <T> FeedSpec<E> publishTo(
+        Class<? extends PublishedFeed<T>> target,
+        Function<Entry<E>, @Nullable String> eventKeyFn,
+        Function<Entry<E>, T> mapper
+    ) {
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(eventKeyFn, "eventKeyFn");
+        Objects.requireNonNull(mapper, "mapper");
+        return onEntry((entry, ctx) -> {
+            T payload = mapper.apply(entry);
+            if (payload != null) {
+                ctx.publish(target, eventKeyFn.apply(entry), payload);
+            }
+            return Outcome.ok();
+        });
+    }
+
+    /**
+     * Declarative predicate-based routing: evaluates routes in declaration order and invokes the first
+     * matching route's handler (unmatched entries return {@link Outcome#skip()}).
+     */
+    @SafeVarargs
+    @SuppressWarnings("varargs")
+    public final FeedSpec<E> route(Route<E>... routes) {
+        Objects.requireNonNull(routes, "routes");
+        List<Route<E>> copy = List.of(routes);
+        return onEntry((entry, ctx) -> {
+            for (Route<E> route : copy) {
+                if (route.predicate().test(entry)) {
+                    return route.handler().handle(entry, ctx);
+                }
+            }
+            return Outcome.skip();
+        });
     }
 
     // -------------------------------------------------------------------------
@@ -533,6 +668,10 @@ public final class FeedSpec<E> {
     public FeedSource source() { return source; }
     public FeedDirection direction() { return direction; }
     public int parallelLanes() { return parallelLanes; }
+    public int commitLanes() { return tuning.commitLanes(); }
+    public KeyErrorPolicy keyErrorPolicy() { return tuning.keyErrorPolicy(); }
+    public Priority priority() { return tuning.priority(); }
+    public Backpressure backpressure() { return tuning.backpressure(); }
     public @Nullable RateLimit rateLimit() { return rateLimit; }
     public ErrorClassifier errorClassifier() { return errorClassifier; }
     public Set<String> upstreamFeeds() { return upstreamFeeds; }

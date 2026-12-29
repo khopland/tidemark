@@ -14,6 +14,7 @@ import io.github.khopland.tidemark.FeedClient;
 import io.github.khopland.tidemark.FeedHealth;
 import io.github.khopland.tidemark.FeedStatus;
 import io.github.khopland.tidemark.Feeds;
+import io.github.khopland.tidemark.ParkedKey;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.PeekPage;
 import io.github.khopland.tidemark.Position;
@@ -84,6 +85,10 @@ public final class TidemarkStudio {
                             int limit = parseInt(query.get("limit"), 100);
                             return json(200, shadowDiffsJson(feeds.shadowDiffs(feed, limit)));
                         }
+                        if ("parked-keys".equals(sub)) {
+                            int limit = parseInt(query.get("limit"), 100);
+                            return json(200, parkedKeysJson(feeds.feed(feed).parkedKeys(limit)));
+                        }
                         if ("peek".equals(sub)) {
                             int limit = parseInt(query.get("limit"), 10);
                             String partition = query.get("partition");
@@ -149,6 +154,14 @@ public final class TidemarkStudio {
                         case "retry-dead-letters" -> {
                             int retried = feeds.feed(feed).retryDeadLetters();
                             yield json(200, "{\"ok\":true,\"retried\":" + retried + "}");
+                        }
+                        case "discard-parked-key" -> {
+                            String key = query.get("key");
+                            if (key == null || key.isBlank()) {
+                                yield json(400, "{\"error\":\"Missing key parameter\"}");
+                            }
+                            int discarded = feeds.feed(feed).discardParkedKey(key);
+                            yield json(200, "{\"ok\":true,\"discarded\":" + discarded + "}");
                         }
                         default -> {
                             if (action.startsWith("retry-dead-letter/")) {
@@ -279,6 +292,25 @@ public final class TidemarkStudio {
             sb.append(",\"shadowHash\":\"").append(esc(d.shadowHash())).append('"');
             sb.append(",\"detail\":").append(d.detail() != null ? "\"" + esc(d.detail()) + "\"" : "null");
             sb.append(",\"detectedAt\":\"").append(d.detectedAt()).append("\"}");
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    private static String parkedKeysJson(List<ParkedKey> parked) {
+        StringBuilder sb = new StringBuilder(parked.size() * 160 + 8);
+        sb.append('[');
+        for (int i = 0; i < parked.size(); i++) {
+            if (i > 0) sb.append(',');
+            ParkedKey p = parked.get(i);
+            sb.append("{\"id\":").append(p.id());
+            sb.append(",\"partition\":\"").append(esc(p.partition())).append('"');
+            sb.append(",\"shardKey\":\"").append(esc(p.shardKey())).append('"');
+            sb.append(",\"cursor\":").append(p.cursor() != null ? "\"" + esc(p.cursor()) + "\"" : "null");
+            sb.append(",\"attempts\":").append(p.attempts());
+            sb.append(",\"error\":\"").append(esc(p.error())).append('"');
+            sb.append(",\"parkedAt\":\"").append(p.parkedAt()).append('"');
+            sb.append(",\"nextRetryAt\":\"").append(p.nextRetryAt()).append("\"}");
         }
         sb.append(']');
         return sb.toString();

@@ -109,19 +109,10 @@ that somebody always writes to moves on too. This is in the node's memory only: 
 them. Each turn gives its partition back, due at once, so the next node goes on without waiting for a lease. What an interrupted
 handler throws counts as no failure.
 
-## The schema, and coming from Varde
+## The schema
 
 The library has its own scripts and its own table of versions, `feed_schema_version`, in a schema of its own (`tidemark` by
-default).
-
-The feeds used to be a module of Varde, whose release 0.3.0 has the same three tables without the lease columns. The first
-script here creates the tables only if they are missing, and then adds the columns. So with `schema("varde")` it takes over the
-tables where they are, with all positions, deduplication keys, events, replays and pauses.
-
-The new columns may be null, and a null `next_poll_at` is due. So during a rolling deploy, nodes of Varde 0.3.0 go on reading
-from the same tables. Both kinds may read the same page, but only one can commit it, because both check `version`. A
-statement of the old nodes may fail once on each connection, because its table has got more columns. The statements here name the
-columns they read, so that later scripts don't do that to nodes that run.
+default). The statements name the columns they read, so that later scripts don't break nodes that are running during a rolling deploy.
 
 ## Adding to the context of a page
 

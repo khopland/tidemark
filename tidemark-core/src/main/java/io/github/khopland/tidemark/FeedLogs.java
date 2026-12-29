@@ -218,8 +218,8 @@ final class FeedLogs {
         List<@Nullable String> keys, List<?> events
     ) {
         if (connection == null && given == null && Feed.HANDLING.isBound()) {
-            throw new IllegalStateException(feed.getSimpleName() + ".append(...) in a FeedHandler would append again when the page is"
-                + " handled again; use on(ctx.connection()).append(...)");
+            throw new IllegalStateException(feed.getSimpleName() + ".append(...) inside a feed handler would append again when the page is"
+                + " retried; use on(ctx.connection()).append(...)");
         }
         if (keys.stream().anyMatch(key -> key != null && key.indexOf('\0') >= 0)) {
             throw new IllegalArgumentException("An event key can't contain a NUL character, which Postgres can't store");

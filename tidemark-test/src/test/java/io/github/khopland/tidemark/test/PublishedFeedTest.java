@@ -361,7 +361,7 @@ final class PublishedFeedTest {
     void appendRefusesWhereTheEventWouldBeLostOrRepeated() {
         inbound.append(List.of("in"));
         poll("inbound");
-        assertThat(feedHandlerError.get()).contains("FeedHandler").contains("on(ctx.connection()).append");
+        assertThat(feedHandlerError.get()).contains("feed handler").contains("on(ctx.connection()).append");
 
         poll(RELAY_B);
         assertThat(b.values()).containsExactly("from feed handler");

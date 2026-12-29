@@ -12,7 +12,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.tidemark.DedupScope;
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedDirection;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedOptions;
@@ -51,7 +50,7 @@ final class ContinuousBackwardFeedTest {
         List<String> processed = new CopyOnWriteArrayList<>();
 
         ContBackFeed feed = new ContBackFeed(source, processed);
-        try (Feeds feeds = tester.node(b -> b.definition(feed))) {
+        try (Feeds feeds = tester.node(b -> b.spec(feed.spec()))) {
 
             // Burst 1 (3 pages of 2): newest-first 6..1 -> keeps p1:6, p2:5, p3:4
             drainFeedBurst(feeds, "cont-back");
@@ -97,7 +96,7 @@ final class ContinuousBackwardFeedTest {
     void lastingKeysAreAlsoKeptForBurstsOfOnePage() throws Exception {
         MemoryFeed<String> source = MemoryFeed.of();
         List<String> processed = new CopyOnWriteArrayList<>();
-        try (Feeds feeds = tester.node(b -> b.definition(new LastingBackFeed(source, processed)))) {
+        try (Feeds feeds = tester.node(b -> b.spec(new LastingBackFeed(source, processed).spec()))) {
             drainFeedBurst(feeds, "lasting-back"); // the first scan ends where the source was at the start
             for (List<String> burst : List.of(List.of("p1:1", "p2:2"), List.of("p1:3", "p3:4"), List.of("p3:5"))) {
                 source.append(burst);
@@ -118,14 +117,14 @@ final class ContinuousBackwardFeedTest {
         crashing.hooks.put("p3:3", () -> {
             throw new IllegalStateException("crashed");
         });
-        try (Feeds feeds1 = tester.node(b -> b.definition(crashing))) {
+        try (Feeds feeds1 = tester.node(b -> b.spec(crashing.spec()))) {
             tester.read(feeds1);
             assertThat(processed).containsExactly("p1:6", "p2:5");
             assertThat(seenKeyCount(true, "crash-back")).isEqualTo(2);
         }
 
         // Pod 2 starts fresh against the same database (no in-memory state from Pod 1) and finishes the burst
-        try (Feeds feeds2 = tester.node(b -> b.definition(new CrashBackFeed(source, processed)))) {
+        try (Feeds feeds2 = tester.node(b -> b.spec(new CrashBackFeed(source, processed).spec()))) {
             drainFeedBurst(feeds2, "crash-back");
             // Older p1:4, p2:2, p1:1 are still deduplicated; only unseen p3:3 is emitted!
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:3");
@@ -144,7 +143,7 @@ final class ContinuousBackwardFeedTest {
         MemoryFeed<String> source = MemoryFeed.of();
         List<String> processed = new CopyOnWriteArrayList<>();
 
-        try (Feeds feeds = tester.node(b -> b.definition(new EmptyBackFeed(source, processed)))) {
+        try (Feeds feeds = tester.node(b -> b.spec(new EmptyBackFeed(source, processed).spec()))) {
 
             // Initial empty scan completes cleanly and transitions to idle
             drainFeedBurst(feeds, "empty-back");
@@ -182,7 +181,7 @@ final class ContinuousBackwardFeedTest {
             tester.dataSource(), "cont_jdbc_events", "id", rs -> rs.getString("k") + ":" + rs.getString("v"));
         List<String> jdbcSeen = new CopyOnWriteArrayList<>();
 
-        try (Feeds feeds = tester.node(b -> b.definition(new JdbcBackFeed(jdbcSource, jdbcSeen)))) {
+        try (Feeds feeds = tester.node(b -> b.spec(new JdbcBackFeed(jdbcSource, jdbcSeen).spec()))) {
 
             // JDBC initial burst: 3..1 collapsed to a:3, b:2
             drainFeedBurst(feeds, "jdbc-cont-back");
@@ -207,7 +206,7 @@ final class ContinuousBackwardFeedTest {
         List<String> ok = new CopyOnWriteArrayList<>();
         List<String> dlq = new CopyOnWriteArrayList<>();
 
-        try (Feeds feeds = tester.node(b -> b.definition(new PoisonBackFeed(source, ok, dlq)))) {
+        try (Feeds feeds = tester.node(b -> b.spec(new PoisonBackFeed(source, ok, dlq).spec()))) {
             drainFeedBurst(feeds, "poison-back");
             assertThat(dlq).containsExactly("p1:poison");
             assertThat(ok).containsExactly("p2:ok", "p1:older");
@@ -233,7 +232,7 @@ final class ContinuousBackwardFeedTest {
         void run() throws Exception;
     }
 
-    private abstract static class BackFeed implements FeedDefinition<String> {
+    private abstract static class BackFeed {
         private final MemoryFeed<String> source;
         private final List<String> processed;
         /** Run before an entry is processed. */
@@ -248,8 +247,7 @@ final class ContinuousBackwardFeedTest {
             options.pageSize(2).pollInterval(Duration.ofSeconds(10)).dedupScope(DedupScope.RUN);
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(getClass())
                 .from(source)
                 .direction(FeedDirection.BACKWARD)
@@ -296,7 +294,7 @@ final class ContinuousBackwardFeedTest {
     }
 
     @FeedName("jdbc-cont-back")
-    private static final class JdbcBackFeed implements FeedDefinition<JdbcRow<String>> {
+    private static final class JdbcBackFeed {
         private final JdbcFeedSource<String> source;
         private final List<String> out;
 
@@ -305,8 +303,7 @@ final class ContinuousBackwardFeedTest {
             this.out = out;
         }
 
-        @Override
-        public FeedSpec<JdbcRow<String>> spec() {
+        FeedSpec<JdbcRow<String>> spec() {
             return FeedSpec.of(JdbcBackFeed.class)
                 .from(source)
                 .direction(FeedDirection.BACKWARD)
@@ -320,7 +317,7 @@ final class ContinuousBackwardFeedTest {
     }
 
     @FeedName("poison-back")
-    private static final class PoisonBackFeed implements FeedDefinition<String> {
+    private static final class PoisonBackFeed {
         private final MemoryFeed<String> source;
         private final List<String> ok;
         private final List<String> dlq;
@@ -331,8 +328,7 @@ final class ContinuousBackwardFeedTest {
             this.dlq = dlq;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(PoisonBackFeed.class)
                 .from(source)
                 .direction(FeedDirection.BACKWARD)

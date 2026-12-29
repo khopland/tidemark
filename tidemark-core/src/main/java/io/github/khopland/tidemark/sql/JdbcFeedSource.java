@@ -42,15 +42,9 @@ import org.slf4j.LoggerFactory;
  * <p>A row is read once, when the cursor passes it. What is changed in it afterwards isn't seen.
  *
  * <pre>{@code
- * public class LegacyOutboxFeed implements FeedHandler<JdbcRow<String>> {
- *     @Override public FeedSource source() {
- *         return JdbcFeedSource.table(dataSource, "legacy_events", "id", rs -> rs.getString("payload"));
- *     }
- *
- *     @Override public void onEntry(JdbcRow<String> row, FeedContext ctx) throws SQLException {
- *         importEvent(ctx.connection(), row.cursor(), row.value()); // your SQL, which commits with the position
- *     }
- * }
+ * FeedSpec<JdbcRow<String>> legacyOutbox = FeedSpec.named("legacy-outbox")
+ *     .from(JdbcFeedSource.table(dataSource, "legacy_events", "id", rs -> rs.getString("payload")))
+ *     .forEach((entry, ctx) -> importEvent(ctx.connection(), entry.value().cursor(), entry.value().value()));
  * }</pre>
  */
 public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, Long>, Bounded<JdbcRow<E>, Long>,

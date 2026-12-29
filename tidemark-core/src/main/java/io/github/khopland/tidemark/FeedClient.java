@@ -12,12 +12,12 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Operates one feed: pausing, seeking, replaying, peeking, and reading its status and history. Get it from
- * {@link Feeds#of(Class)}, or by name from {@link Feeds#feed(String)}. What it does, it does to all partitions
+ * {@link Feeds#feed(FeedSpec)}, or by name from {@link Feeds#feed(String)}. What it does, it does to all partitions
  * of the feed, unless it is narrowed to one:
  *
  * <pre>{@code
- * feeds.of(OrdersFeed.class).pause("broker maintenance", "kari");
- * feeds.of(OrdersFeed.class).partition("eu").seek(Position.at(yesterday));
+ * feeds.feed("orders").pause("broker maintenance", "kari");
+ * feeds.feed("orders").partition("eu").seek(Position.at(yesterday));
  * }</pre>
  *
  * <p>The methods throw {@link IllegalStateException} before the feeds have started.
@@ -127,6 +127,9 @@ public final class FeedClient<E> {
     }
 
     private void move(List<FeedStore.Start> to, boolean forget, String action, String detail) {
+        if (forget) {
+            store.clearParkedKeys(feed.name(), partition);
+        }
         store.seek(feed.name(), partition, to, forget, action, detail);
         pollNow();
     }
@@ -259,6 +262,25 @@ public final class FeedClient<E> {
     public PeekPage<E> peekBackward(Position from, int max) {
         String at = one();
         return feed.peek(at, locate(at, from), max, true);
+    }
+
+    /**
+     * Lists entries currently parked under {@link KeyErrorPolicy#PARK_KEY}, oldest first.
+     */
+    public List<ParkedKey> parkedKeys(int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1, not " + limit);
+        }
+        return store.parkedKeys(feed.name(), partition, limit);
+    }
+
+    /**
+     * Discards all parked entries for {@code shardKey}, allowing future entries for that key to
+     * process immediately. Returns how many parked entries were removed.
+     */
+    public int discardParkedKey(String shardKey) {
+        Objects.requireNonNull(shardKey, "shardKey");
+        return store.discardParkedKey(feed.name(), partition, shardKey);
     }
 
     // -------------------------------------------------------------------------

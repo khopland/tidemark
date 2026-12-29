@@ -18,7 +18,7 @@ import io.github.khopland.tidemark.source.Delivery;
  *
  * <pre>{@code
  * MemoryQueue<Order> orders = MemoryQueue.of(Duration.ofSeconds(30));
- * FeedTester tester = FeedTester.of(new OrdersFeed(orders)); // a FeedHandler whose source() returns orders
+ * FeedTester tester = FeedTester.of(FeedSpec.named("orders").from(orders).forEach(...));
  * orders.send(new Order("o-1"));
  * }</pre>
  *

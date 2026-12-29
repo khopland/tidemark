@@ -76,7 +76,7 @@ public final class Feeds implements AutoCloseable {
     private Feeds(Builder config) {
         this.config = config;
         this.logs = new FeedLogs(config.codecs, config.upcasters, config.transactions, config.eventHeaders);
-        config.specs.forEach(entry -> register(entry.spec(), entry.definitionType(), null));
+        config.specs.forEach(spec -> register(spec, null));
         config.publications.forEach(this::register);
     }
 
@@ -96,17 +96,7 @@ public final class Feeds implements AutoCloseable {
      */
     public <E> void register(FeedSpec<E> spec) {
         Objects.requireNonNull(spec, "spec");
-        register(spec, null, null);
-    }
-
-    /**
-     * Registers a class-based {@link FeedDefinition}.
-     *
-     * @throws IllegalStateException after {@link #start()}
-     */
-    public <E> void register(FeedDefinition<E> definition) {
-        Objects.requireNonNull(definition, "definition");
-        register(Objects.requireNonNull(definition.spec(), "FeedDefinition.spec() returned null"), definition.getClass(), null);
+        register(spec, null);
     }
 
     /**
@@ -121,11 +111,11 @@ public final class Feeds implements AutoCloseable {
         publication.sinks().forEach((name, to) -> {
             String relayName = FeedPublication.relayName(publication.name(), name);
             RelayHandler<E> relay = new RelayHandler<>(new FeedLogSource<>(log, to.sink()), to.startAt());
-            register(relay.toSpec(relayName), RelayHandler.class, relay);
+            register(relay.toSpec(relayName), relay);
         });
     }
 
-    private synchronized <E> void register(FeedSpec<E> spec, @Nullable Class<?> definitionType, @Nullable RelayHandler<?> relay) {
+    private synchronized <E> void register(FeedSpec<E> spec, @Nullable RelayHandler<?> relay) {
         String name = spec.name();
         checkNotStarted(name);
         FeedOptions.Builder options = FeedOptions.builder();
@@ -133,7 +123,7 @@ public final class Feeds implements AutoCloseable {
         spec.optionConfigurers().forEach(c -> c.accept(options));
         config.overrides.getOrDefault(name, _ -> {}).accept(options);
         Map<String, Feed<?>> next = new LinkedHashMap<>(feeds);
-        if (next.putIfAbsent(name, new Feed<>(name, spec, options.build(), definitionType, relay)) != null) {
+        if (next.putIfAbsent(name, new Feed<>(name, spec, options.build(), relay)) != null) {
             throw new IllegalArgumentException("Duplicate feed name: '" + name + "'");
         }
         feeds = Collections.unmodifiableMap(next);
@@ -166,16 +156,16 @@ public final class Feeds implements AutoCloseable {
     // Operating
     // -------------------------------------------------------------------------
 
-    /** Operates the feed of this definition class. */
-    @SuppressWarnings("unchecked")
-    public <E> FeedClient<E> of(Class<? extends FeedDefinition<E>> definitionClass) {
-        return (FeedClient<E>) feed(Feed.resolveName(definitionClass));
-    }
-
     /** Operates what {@code sink} of the published {@code feed} has sent. */
     @SuppressWarnings("unchecked")
     public <E> FeedClient<FeedEvent<E>> sink(Class<? extends PublishedFeed<E>> feed, String sink) {
         return (FeedClient<FeedEvent<E>>) feed(FeedPublication.relayName(FeedPublication.resolveName(feed), sink));
+    }
+
+    /** Operates the feed of this spec with full entry type safety. */
+    @SuppressWarnings("unchecked")
+    public <E> FeedClient<E> feed(FeedSpec<E> spec) {
+        return (FeedClient<E>) feed(Objects.requireNonNull(spec, "spec").name());
     }
 
     /** @throws UnknownFeedException if no feed of this name is registered */
@@ -311,7 +301,7 @@ public final class Feeds implements AutoCloseable {
         FeedStore store = new FeedStore(new Db(config.dataSource, config.schema, config.clockOffset));
         FeedObserver observer = config.observers.stream().<FeedObserver>map(QuietFeedObserver::new)
             .reduce(FeedObserver.NOOP, FeedObserver::and);
-        FeedPoller poller = new FeedPoller(this::isRunning, config.dataSource, store, observer, Map.copyOf(config.contexts));
+        FeedPoller poller = new FeedPoller(this::isRunning, config.dataSource, store, observer, Map.copyOf(config.contexts), logs);
         final Dispatcher[] holder = new Dispatcher[1];
         WakeListener wakeListener = config.wakeMode == WakeMode.AUTO_LISTEN && config.readInBackground
             ? new WakeListener(config.dataSource, config.schema, () -> {
@@ -408,8 +398,6 @@ public final class Feeds implements AutoCloseable {
         }
     }
 
-    private record RegisteredSpec(FeedSpec<?> spec, @Nullable Class<?> definitionType) {}
-
     public static final class Builder {
         private static final Duration SHORTEST_LEASE = Duration.ofMillis(300);
 
@@ -424,7 +412,7 @@ public final class Feeds implements AutoCloseable {
         private Supplier<Map<String, String>> eventHeaders = Map::of;
         private final Map<Class<?>, Function<FeedContext, ?>> contexts = new HashMap<>();
         private Supplier<Duration> clockOffset = () -> Duration.ZERO;
-        private final List<RegisteredSpec> specs = new ArrayList<>();
+        private final List<FeedSpec<?>> specs = new ArrayList<>();
         private final List<FeedPublication<?>> publications = new ArrayList<>();
         private final List<FeedObserver> observers = new ArrayList<>();
         private final Map<String, Consumer<FeedOptions.Builder>> overrides = new LinkedHashMap<>();
@@ -496,27 +484,13 @@ public final class Feeds implements AutoCloseable {
 
         /** Registers a declarative {@link FeedSpec}. */
         public Builder spec(FeedSpec<?> spec) {
-            specs.add(new RegisteredSpec(Objects.requireNonNull(spec, "spec"), null));
+            specs.add(Objects.requireNonNull(spec, "spec"));
             return this;
         }
 
         /** Registers multiple declarative {@link FeedSpec}s. */
         public Builder specs(Collection<? extends FeedSpec<?>> specs) {
             specs.forEach(this::spec);
-            return this;
-        }
-
-        /** Registers a class-based {@link FeedDefinition}. */
-        public Builder definition(FeedDefinition<?> definition) {
-            Objects.requireNonNull(definition, "definition");
-            specs.add(new RegisteredSpec(Objects.requireNonNull(definition.spec(), "FeedDefinition.spec() returned null"),
-                definition.getClass()));
-            return this;
-        }
-
-        /** Registers multiple class-based {@link FeedDefinition}s. */
-        public Builder definitions(Collection<? extends FeedDefinition<?>> definitions) {
-            definitions.forEach(this::definition);
             return this;
         }
 
@@ -528,10 +502,6 @@ public final class Feeds implements AutoCloseable {
         public Builder defaultFeedOptions(Consumer<FeedOptions.Builder> customizer) {
             this.defaults = defaults.andThen(customizer);
             return this;
-        }
-
-        public Builder overrideFeedOptions(Class<? extends FeedDefinition<?>> definitionClass, Consumer<FeedOptions.Builder> override) {
-            return overrideFeedOptions(Feed.resolveName(definitionClass), override);
         }
 
         public Builder overrideFeedOptions(String feedName, Consumer<FeedOptions.Builder> override) {
