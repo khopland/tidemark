@@ -178,6 +178,31 @@ public final class Feed<E> {
         return spec.errorClassifier();
     }
 
+    /** True when this feed is configured as an automated shadow/canary via {@link FeedSpec#shadowOf}. */
+    public boolean isShadow() {
+        return spec.shadowConfig() != null;
+    }
+
+    /** Baseline feed name when this is a shadow feed, or null otherwise. */
+    public @Nullable String shadowBaseline() {
+        FeedSpec.ShadowConfig<E> sc = spec.shadowConfig();
+        return sc != null ? sc.baselineFeed() : null;
+    }
+
+    /** True when handler SQL should roll back via savepoint while the shadow cursor advances. */
+    boolean isDryRunRollback() {
+        FeedSpec.ShadowConfig<E> sc = spec.shadowConfig();
+        return sc != null && sc.dryRunRollback();
+    }
+
+    ShadowComparator.@Nullable Mismatch compareShadow(Entry<E> entry) throws Exception {
+        FeedSpec.ShadowConfig<E> sc = spec.shadowConfig();
+        if (sc == null || sc.comparator() == null) {
+            return null;
+        }
+        return sc.comparator().compare(entry);
+    }
+
     // -------------------------------------------------------------------------
     // Pipeline stages
     // -------------------------------------------------------------------------
@@ -469,8 +494,10 @@ public final class Feed<E> {
             return new FeedStore.Start(name, partition, null, null, null, false, null, null);
         }
         boolean backward = direction.startsBackward();
-        String at = locate(partition,
-            backward || (relay != null && relay.startAt() == StartAt.LATEST) ? Position.LATEST : Position.BEGINNING);
+        boolean startLatest = backward
+            || (relay != null && relay.startAt() == StartAt.LATEST)
+            || (source instanceof PublishedTopicSource<?> topic && topic.startAt() == StartAt.LATEST);
+        String at = locate(partition, startLatest ? Position.LATEST : Position.BEGINNING);
         return new FeedStore.Start(name, partition, at, null, backward ? at : null, false, null, null);
     }
 

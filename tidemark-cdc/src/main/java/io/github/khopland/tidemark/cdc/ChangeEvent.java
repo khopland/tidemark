@@ -18,6 +18,22 @@ public sealed interface ChangeEvent {
 
     @Nullable Instant commitTime();
 
+    /** Existing row emitted during a consistent initial table snapshot before live WAL streaming begins. */
+    record Snapshot(
+        Lsn lsn,
+        String schema,
+        String table,
+        Map<String, @Nullable String> after,
+        @Nullable Instant commitTime
+    ) implements ChangeEvent {
+        public Snapshot {
+            Objects.requireNonNull(lsn, "lsn");
+            Objects.requireNonNull(schema, "schema");
+            Objects.requireNonNull(table, "table");
+            after = Collections.unmodifiableMap(new LinkedHashMap<>(after));
+        }
+    }
+
     /** Row inserted into {@code schema.table}. */
     record Insert(
         Lsn lsn,

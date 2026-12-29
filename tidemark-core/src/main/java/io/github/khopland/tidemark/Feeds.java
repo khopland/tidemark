@@ -298,6 +298,11 @@ public final class Feeds implements AutoCloseable {
             }
         }
         logs.attach();
+        for (Feed<?> feed : feeds.values()) {
+            if (feed.source() instanceof PublishedTopicSource<?> topic) {
+                topic.bind(logs, feed.name());
+            }
+        }
         if (config.migrateSchema) {
             FeedSchema.migrate(config.dataSource, config.schema);
         } else {

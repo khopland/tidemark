@@ -12,8 +12,11 @@ import io.github.khopland.tidemark.source.TimeSeekable;
 
 import org.jspecify.annotations.Nullable;
 
-/** A published feed's log, read for one sink. The cursor is the position of the last event sent. */
-record FeedLogSource<E>(FeedLogs.Log<E> log, FeedSink<E> sink)
+/**
+ * A published feed's log, read for one sink or local consumer feed. The cursor is the position of
+ * the last event read.
+ */
+record FeedLogSource<E>(FeedLogs.Log<E> log, @Nullable FeedSink<E> sink)
     implements ReverseCursorSource<FeedEvent<E>, Long>, Bounded<FeedEvent<E>, Long>, TimeSeekable<Long>, Lag<Long> {
 
     @Override
@@ -23,12 +26,16 @@ record FeedLogSource<E>(FeedLogs.Log<E> log, FeedSink<E> sink)
 
     @Override
     public void open() throws Exception {
-        sink.open();
+        if (sink != null) {
+            sink.open();
+        }
     }
 
     @Override
     public void close() throws Exception {
-        sink.close();
+        if (sink != null) {
+            sink.close();
+        }
     }
 
     @Override
