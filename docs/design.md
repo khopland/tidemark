@@ -4,14 +4,16 @@ How several nodes share the reading of feeds, with nothing but Postgres between 
 
 ## Tables
 
-- **`feed`** has a row for each feed (its pause flag and history), each partition and each replay (position, counters,
+- **`feed`** has a row for each feed (its pause flag, history, upstream lineage, and cluster rate-limit bucket), each partition and each replay (position, counters,
   failures, lease and next poll), and each published feed (how far its events are numbered and deleted).
 - **`feed_seen_key`** has the deduplication keys. Its primary key is its only index. The keeper walks that index to find
   keys that are too old.
 - **`feed_event`** has the events of published feeds. An event commits without a position, and the first reader after that
   gives it the next one, so a reader that has passed a position can't miss an event that commits later. Its headers
   are names and values in turn, in an array.
-- **`feed_dead_letter`** has the entries that were passed by: not the entries, but between which cursors to find them again.
+- **`feed_issue`** holds exceptions and diagnostics discriminated by `kind` with partial indexes per kind: dead letters
+  (not the entries, but between which cursors to find them again), per-key parked entries (`KeyErrorPolicy.PARK_KEY`),
+  and shadow feed divergences.
 - **`feed_schema_version`** says which scripts have run.
 
 There are no functions or triggers. Every statement is a file in `tidemark-core/src/main/resources/.../sql`.
@@ -71,7 +73,7 @@ sends to *other* systems can always be sent twice, and must be repeatable.
 | The answer to a commit is lost | The turn counts as failed. The next one reads the position, and so goes on after the page |
 | An asynchronous standby takes over without the last commits | Positions and what the pages wrote are gone together, and read again |
 
-An entry that is passed by gets a row in `feed_dead_letter` in the transaction that moves on, so neither is there without the
+An entry that is passed by gets a `'dead_letter'` row in `feed_issue` in the transaction that moves on, so neither is there without the
 other. A retry deletes that row first, in the transaction of the handler. So of several at once, one handles the entry and the
 others find that it is gone. It moves nothing, and needs no lease.
 

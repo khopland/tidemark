@@ -526,7 +526,7 @@ public final class FeedSpec<E> {
 
     /**
      * Marks this feed as an automated shadow/canary of {@code baselineFeed}, comparing each entry
-     * with {@code comparator} and recording any divergences in {@code tidemark.feed_shadow_diff}.
+     * with {@code comparator} and recording any divergences in {@code tidemark.feed_issue}.
      */
     public FeedSpec<E> shadowOf(String baselineFeed, @Nullable ShadowComparator<E> comparator) {
         String baseline = Feed.checkName(Objects.requireNonNull(baselineFeed, "baselineFeed"), "shadowOf");
