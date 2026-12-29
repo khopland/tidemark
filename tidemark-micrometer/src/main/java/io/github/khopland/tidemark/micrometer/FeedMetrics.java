@@ -166,6 +166,9 @@ public final class FeedMetrics implements MeterBinder, AutoCloseable {
         }
         Snapshot snapshot = new Snapshot(partitions, deadLetters, at, nanos);
         synchronized (this) {
+            if (closed || Thread.currentThread().isInterrupted()) {
+                return;
+            }
             latest = snapshot;
             bound.forEach(gauges -> show(gauges, snapshot));
         }
