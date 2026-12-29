@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedDirection;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedSpec;
@@ -45,15 +44,17 @@ final class FeedAdvancedFeaturesTest {
     private final MemoryFeed<Entry> pubSource = MemoryFeed.of();
     private final MemoryFeed<Entry> pausedSource = MemoryFeed.of();
 
+    private final FeedSpec<Entry> pubSpec = new PubFeed(pubSource).spec();
+
     @RegisterExtension
     final FeedTester tester = FeedTester.of(feeds -> feeds
-        .definition(new DedupFeed(dedupSource))
-        .definition(new OnceFeed(onceSource))
-        .definition(new StopFeed(stopSource))
-        .definition(new BackFeed(backSource))
-        .definition(new BtfFeed(btfSource))
-        .definition(new PubFeed(pubSource))
-        .definition(new PausedFeed(pausedSource)));
+        .spec(new DedupFeed(dedupSource).spec())
+        .spec(new OnceFeed(onceSource).spec())
+        .spec(new StopFeed(stopSource).spec())
+        .spec(new BackFeed(backSource).spec())
+        .spec(new BtfFeed(btfSource).spec())
+        .spec(pubSpec)
+        .spec(new PausedFeed(pausedSource).spec()));
 
     private void pollFeedOnce(String feedName) {
         tester.feed(feedName).pollNow();
@@ -171,7 +172,7 @@ final class FeedAdvancedFeaturesTest {
         String cursorBefore = tester.feed("pub").status().partitions().getFirst().cursor();
 
         // Inject: k1 emitted, skip-1 filtered, k1 dup skipped
-        int emitted = tester.feeds().of(PubFeed.class).inject(List.of(
+        int emitted = tester.feeds().feed(pubSpec).inject(List.of(
             new Entry("k1", 100),
             new Entry("skip-1", 101),
             new Entry("k1", 102)
@@ -242,8 +243,8 @@ final class FeedAdvancedFeaturesTest {
         MemoryFeed<Entry> optOutSrc = MemoryFeed.of();
         try (Feeds f1 = tester.node(b -> b
             .defaultFeedOptions(options -> options.startPaused(true))
-            .definition(new GlobalPausedFeed(globalSrc))
-            .definition(new GlobalOptOutFeed(optOutSrc)))) {
+            .spec(new GlobalPausedFeed(globalSrc).spec())
+            .spec(new GlobalOptOutFeed(optOutSrc).spec()))) {
             assertThat(f1.feed("global-paused-feed").status().paused()).isTrue();
             assertThat(f1.feed("global-optout-feed").status().paused()).isFalse();
             f1.feed("global-paused-feed").resume();
@@ -251,7 +252,7 @@ final class FeedAdvancedFeaturesTest {
 
         try (Feeds f2 = tester.node(b -> b
             .defaultFeedOptions(options -> options.startPaused(true))
-            .definition(new GlobalPausedFeed(globalSrc)))) {
+            .spec(new GlobalPausedFeed(globalSrc).spec()))) {
             assertThat(f2.feed("global-paused-feed").status().paused()).isFalse();
         }
     }
@@ -261,15 +262,14 @@ final class FeedAdvancedFeaturesTest {
     // -------------------------------------------------------------------------
 
     @FeedName("dedup")
-    private final class DedupFeed implements FeedDefinition<Entry> {
+    private final class DedupFeed {
         private final MemoryFeed<Entry> source;
 
         DedupFeed(MemoryFeed<Entry> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<Entry> spec() {
+        FeedSpec<Entry> spec() {
             return FeedSpec.of(DedupFeed.class)
                 .from(source)
                 .options(o -> o.pageSize(2).pollInterval(Duration.ofSeconds(10)))
@@ -282,15 +282,14 @@ final class FeedAdvancedFeaturesTest {
     }
 
     @FeedName("once")
-    private final class OnceFeed implements FeedDefinition<Entry> {
+    private final class OnceFeed {
         private final MemoryFeed<Entry> source;
 
         OnceFeed(MemoryFeed<Entry> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<Entry> spec() {
+        FeedSpec<Entry> spec() {
             return FeedSpec.of(OnceFeed.class)
                 .from(source)
                 .direction(FeedDirection.FORWARD_ONCE)
@@ -303,15 +302,14 @@ final class FeedAdvancedFeaturesTest {
     }
 
     @FeedName("stop")
-    private final class StopFeed implements FeedDefinition<Entry> {
+    private final class StopFeed {
         private final MemoryFeed<Entry> source;
 
         StopFeed(MemoryFeed<Entry> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<Entry> spec() {
+        FeedSpec<Entry> spec() {
             return FeedSpec.of(StopFeed.class)
                 .from(source)
                 .stopWhen(e -> e.value().key().equals("STOP"))
@@ -324,15 +322,14 @@ final class FeedAdvancedFeaturesTest {
     }
 
     @FeedName("back")
-    private final class BackFeed implements FeedDefinition<Entry> {
+    private final class BackFeed {
         private final MemoryFeed<Entry> source;
 
         BackFeed(MemoryFeed<Entry> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<Entry> spec() {
+        FeedSpec<Entry> spec() {
             return FeedSpec.of(BackFeed.class)
                 .from(source)
                 .direction(FeedDirection.BACKWARD_ONCE)
@@ -345,15 +342,14 @@ final class FeedAdvancedFeaturesTest {
     }
 
     @FeedName("btf")
-    private final class BtfFeed implements FeedDefinition<Entry> {
+    private final class BtfFeed {
         private final MemoryFeed<Entry> source;
 
         BtfFeed(MemoryFeed<Entry> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<Entry> spec() {
+        FeedSpec<Entry> spec() {
             return FeedSpec.of(BtfFeed.class)
                 .from(source)
                 .direction(FeedDirection.BACKWARD_THEN_FORWARD)
@@ -366,15 +362,14 @@ final class FeedAdvancedFeaturesTest {
     }
 
     @FeedName("pub")
-    private final class PubFeed implements FeedDefinition<Entry> {
+    private final class PubFeed {
         private final MemoryFeed<Entry> source;
 
         PubFeed(MemoryFeed<Entry> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<Entry> spec() {
+        FeedSpec<Entry> spec() {
             return FeedSpec.of(PubFeed.class)
                 .from(source)
                 .filter(e -> !e.value().key().startsWith("skip"))
@@ -388,15 +383,14 @@ final class FeedAdvancedFeaturesTest {
     }
 
     @FeedName("paused-feed")
-    private final class PausedFeed implements FeedDefinition<Entry> {
+    private final class PausedFeed {
         private final MemoryFeed<Entry> source;
 
         PausedFeed(MemoryFeed<Entry> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<Entry> spec() {
+        FeedSpec<Entry> spec() {
             return FeedSpec.of(PausedFeed.class)
                 .from(source)
                 .options(o -> o.startPaused(true).pageSize(5).pollInterval(Duration.ofSeconds(10)))
@@ -408,15 +402,14 @@ final class FeedAdvancedFeaturesTest {
     }
 
     @FeedName("global-paused-feed")
-    private final class GlobalPausedFeed implements FeedDefinition<Entry> {
+    private final class GlobalPausedFeed {
         private final MemoryFeed<Entry> source;
 
         GlobalPausedFeed(MemoryFeed<Entry> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<Entry> spec() {
+        FeedSpec<Entry> spec() {
             return FeedSpec.of(GlobalPausedFeed.class)
                 .from(source)
                 .forEach((entry, ctx) -> ctx.afterCommit(() -> pausedOut.add(entry.value().key())));
@@ -424,15 +417,14 @@ final class FeedAdvancedFeaturesTest {
     }
 
     @FeedName("global-optout-feed")
-    private final class GlobalOptOutFeed implements FeedDefinition<Entry> {
+    private final class GlobalOptOutFeed {
         private final MemoryFeed<Entry> source;
 
         GlobalOptOutFeed(MemoryFeed<Entry> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<Entry> spec() {
+        FeedSpec<Entry> spec() {
             return FeedSpec.of(GlobalOptOutFeed.class)
                 .from(source)
                 .options(o -> o.startPaused(false))

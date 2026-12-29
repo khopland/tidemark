@@ -1,7 +1,5 @@
 -- The tables of the feeds. Plain tables and one sequence, no functions. Written for the schema "tidemark", which is replaced by
 -- the one that is configured.
---
--- The tables may be there already: Varde 0.3.0 made the same ones, without what is added at the end.
 
 -- The scripts that have run
 CREATE TABLE IF NOT EXISTS tidemark.feed_schema_version (
@@ -71,7 +69,7 @@ CREATE TABLE IF NOT EXISTS tidemark.feed_event (
     PRIMARY KEY (log, position)
 );
 
--- Who reads a partition or replay, and when it is read next. All may be null, as Varde 0.3.0 leaves them, and then it is due.
+-- Who reads a partition or replay, and when it is read next.
 ALTER TABLE tidemark.feed
     ADD COLUMN IF NOT EXISTS lease_id     uuid,        -- the turn that reads it. Whatever a turn changes has to match it
     ADD COLUMN IF NOT EXISTS leased_until timestamptz, -- when another node may take it

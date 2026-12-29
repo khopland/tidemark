@@ -10,7 +10,6 @@ import javax.sql.DataSource;
 
 import io.github.khopland.tidemark.DedupScope;
 import io.github.khopland.tidemark.Feed;
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedHealthAction;
 import io.github.khopland.tidemark.FeedOptions;
 import io.github.khopland.tidemark.FeedSpec;
@@ -69,15 +68,19 @@ final class TidemarkAutoConfigurationTest {
         NumbersFeed numbersFeed() {
             return new NumbersFeed();
         }
+
+        @Bean
+        FeedSpec<String> numbersSpec(NumbersFeed feed) {
+            return feed.spec();
+        }
     }
 
-    static class NumbersFeed implements FeedDefinition<String> {
+    static class NumbersFeed {
 
         final MemoryFeed<String> source = MemoryFeed.<String>of().append(List.of("one", "two"));
         final List<String> failOn = new CopyOnWriteArrayList<>();
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(NumbersFeed.class)
                 .from(source)
                 .forEach((entry, ctx) -> {

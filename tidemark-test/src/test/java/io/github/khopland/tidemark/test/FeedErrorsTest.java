@@ -14,7 +14,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedObserver;
 import io.github.khopland.tidemark.FeedSpec;
@@ -53,8 +52,8 @@ final class FeedErrorsTest {
         db.close();
     }
 
-    private Feeds start(FeedDefinition<?> definition) {
-        return start(Feeds.builder(db.dataSource()).definition(definition));
+    private Feeds start(Strict strict) {
+        return start(Feeds.builder(db.dataSource()).spec(strict.spec()));
     }
 
     private static Feeds start(Feeds.Builder builder) {
@@ -65,9 +64,8 @@ final class FeedErrorsTest {
 
     /** Handles entries, but not "bad" ones. */
     @FeedName("strict")
-    private record Strict(FeedSource source, PoisonPolicy poison, CountDownLatch failed, List<String> handled) implements FeedDefinition<String> {
-        @Override
-        public FeedSpec<String> spec() {
+    private record Strict(FeedSource source, PoisonPolicy poison, CountDownLatch failed, List<String> handled) {
+        FeedSpec<String> spec() {
             return FeedSpec.of(Strict.class)
                 .<String>fromSource(source)
                 .options(options -> options.pollInterval(Duration.ofMillis(20))
@@ -172,7 +170,7 @@ final class FeedErrorsTest {
     @Test
     void newPartitionsAreFoundAfterAnErrorWhileListingThem() throws Exception {
         Strict handler = strict(new Growing(), PoisonPolicy.HALT, 0);
-        try (Feeds _ = start(Feeds.builder(db.dataSource()).keeperInterval(Duration.ofMillis(20)).definition(handler))) {
+        try (Feeds _ = start(Feeds.builder(db.dataSource()).keeperInterval(Duration.ofMillis(20)).spec(handler.spec()))) {
             await(() -> handler.handled.contains("entry of 1"));
         }
     }
@@ -201,7 +199,7 @@ final class FeedErrorsTest {
         };
         MemoryFeed<String> source = MemoryFeed.of();
         Strict handler = strict(source, PoisonPolicy.HALT, 0);
-        try (Feeds feeds = start(Feeds.builder(db.dataSource()).definition(handler).observer(failing).observer(recording))) {
+        try (Feeds feeds = start(Feeds.builder(db.dataSource()).spec(handler.spec()).observer(failing).observer(recording))) {
             for (int i = 0; i < 20; i++) {
                 int read = i;
                 source.append("e" + i);

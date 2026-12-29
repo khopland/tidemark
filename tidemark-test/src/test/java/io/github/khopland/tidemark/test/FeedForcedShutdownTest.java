@@ -7,7 +7,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedOptions;
 import io.github.khopland.tidemark.FeedSpec;
@@ -71,7 +70,7 @@ final class FeedForcedShutdownTest {
     }
 
     private static Feeds node(TestDatabase db, SlowFeed feed) {
-        return Feeds.builder(db.dataSource()).shutdownTimeout(Duration.ofMillis(100)).definition(feed).build();
+        return Feeds.builder(db.dataSource()).shutdownTimeout(Duration.ofMillis(100)).spec(feed.spec()).build();
     }
 
     private static long query(TestDatabase db, String sql) throws Exception {
@@ -82,7 +81,7 @@ final class FeedForcedShutdownTest {
     }
 
     @FeedName("slow")
-    private static final class SlowFeed implements FeedDefinition<String> {
+    private static final class SlowFeed {
         private final Reaction reaction;
         private final Consumer<FeedOptions.Builder> options;
         private final MemoryFeed<String> source = MemoryFeed.<String>of().append(List.of("a", "b"));
@@ -97,8 +96,7 @@ final class FeedForcedShutdownTest {
             this.options = options;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(SlowFeed.class)
                 .from(source)
                 .options(options)

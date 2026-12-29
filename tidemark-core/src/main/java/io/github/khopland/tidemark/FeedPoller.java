@@ -3,11 +3,18 @@ package io.github.khopland.tidemark;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import javax.sql.DataSource;
@@ -59,16 +66,18 @@ final class FeedPoller {
     private final FeedStore store;
     private final FeedObserver observer;
     private final Map<Class<?>, Function<FeedContext, ?>> contexts;
+    private final @Nullable FeedLogs logs;
 
     FeedPoller(
         BooleanSupplier running, DataSource dataSource, FeedStore store, FeedObserver observer,
-        Map<Class<?>, Function<FeedContext, ?>> contexts
+        Map<Class<?>, Function<FeedContext, ?>> contexts, @Nullable FeedLogs logs
     ) {
         this.running = running;
         this.dataSource = dataSource;
         this.store = store;
         this.observer = observer;
         this.contexts = contexts;
+        this.logs = logs;
     }
 
     /** How a turn ended, and the row as it was then. */
@@ -184,6 +193,8 @@ final class FeedPoller {
         private @Nullable Exception halt;
         private @Nullable String detail;
 
+        private final List<FeedTx> laneCommitted = new ArrayList<>();
+
         /** @param lease null for entries that don't move the feed */
         Page(Feed<E> feed, FeedRow row, @Nullable Lease lease) {
             this.feed = feed;
@@ -205,6 +216,8 @@ final class FeedPoller {
                         row = Objects.requireNonNull(store.row(feed.name(), row.partition()));
                     }
                     PollOutcome outcome = feed.acknowledged() ? receive() : read();
+                    long elapsed = System.nanoTime() - start;
+                    feed.recordPageSuccess(elapsed, raw);
                     observe(before, outcome, raw, accepted, ingested, rejected.size(), start);
                     return null;
                 } catch (FeedChangedException e) {
@@ -219,6 +232,7 @@ final class FeedPoller {
                     return new TurnEnd.Fail(truncate(e.getMessage()), feed.options().backoff(row.failures() + 1));
                 } catch (RetryOutcomeException e) {
                     scope.onError(e);
+                    feed.recordPageFailure();
                     observe(before, PollOutcome.FAILED, raw, accepted, 0, 0, start);
                     return new TurnEnd.Fail(truncate(e.getMessage()), e.delay);
                 } catch (Throwable t) {
@@ -228,6 +242,7 @@ final class FeedPoller {
                         log.debug("Interrupted while reading {}", name(), e);
                         return TurnEnd.AGAIN;
                     }
+                    feed.recordPageFailure();
                     boolean kept = committed != null;
                     boolean stopped = stopped(e);
                     ErrorClassifier.Classification classification = feed.errorClassifier().classify(e);
@@ -275,12 +290,19 @@ final class FeedPoller {
         }
 
         private PollOutcome read() throws Exception {
+            if (!row.isReplay() && feed.keyErrorPolicy() == KeyErrorPolicy.PARK_KEY && feed.source().supports(Bounded.class)) {
+                drainParkedKeys();
+            }
             FeedStep<E> step = FeedStep.read(feed, row);
             raw = step.entries().size();
             if (step.idle()) {
                 return idle();
             }
-            process(step);
+            if (!row.isReplay() && feed.usesKeyedCommitLanes()) {
+                processKeyedLanes(step);
+            } else {
+                process(step);
+            }
             afterCommit();
             more = step.more();
             if (halt != null) {
@@ -292,12 +314,12 @@ final class FeedPoller {
         private PollOutcome receive() throws Exception {
             AckSource<E, R> source = feed.source(AckSource.class);
             String lane = row.partition();
-            deliveries = source.receive(lane, feed.options().pageSize());
+            deliveries = source.receive(lane, feed.effectivePageSize());
             raw = deliveries.size();
             if (raw == 0) {
                 return idle();
             }
-            more = raw >= feed.options().pageSize();
+            more = raw >= feed.effectivePageSize();
             try {
                 process(FeedStep.delivered(deliveries.stream().filter(Delivery::decoded).map(Delivery::entry).toList(), more));
             } catch (Throwable t) {
@@ -335,6 +357,243 @@ final class FeedPoller {
                 store.endRun(row, leased().id()); // nothing left to read ends a run
             }
             return PollOutcome.EMPTY;
+        }
+
+        private record ShardedEntry<E>(Entry<E> entry, @Nullable String shardKey, @Nullable String beforeCursor) {}
+
+        private record LaneResult(int ingested, int parked, @Nullable FeedTx tx) {}
+
+        /** Drains due parked keys in strict per-key FIFO order without blocking live traffic. */
+        private void drainParkedKeys() throws Exception {
+            Set<String> failedThisTurn = new HashSet<>();
+            while (true) {
+                if (lease != null) {
+                    lease.check();
+                }
+                List<ParkedKey> due = store.dueParkedKeys(feed.name(), row.partition(), 64);
+                List<ParkedKey> runnable = due.stream()
+                    .filter(p -> p.cursor() != null && !failedThisTurn.contains(p.shardKey()))
+                    .toList();
+                if (runnable.isEmpty()) {
+                    return;
+                }
+                for (ParkedKey parked : runnable) {
+                    try {
+                        E rawEntry = feed.find(row.partition(), parked.beforeCursor(), Objects.requireNonNull(parked.cursor()));
+                        FeedTx committedTx = null;
+                        try (FeedTx tx = new FeedTx(dataSource, true)) {
+                            if (!store.deleteParkedKey(tx.connection(), feed.name(), parked.id())) {
+                                continue;
+                            }
+                            Entry<E> wrapped = feed.wrap(row, List.of(rawEntry)).getFirst();
+                            List<Entry<E>> enriched = feed.runAsyncSteps(List.of(wrapped));
+                            Outcome outcome = feed.handle(enriched, new FeedContext(row, tx, contexts, logs));
+                            switch (outcome) {
+                                case Outcome.Ok _, Outcome.Skip _ -> {
+                                    tx.flush();
+                                    tx.commit();
+                                    committedTx = tx;
+                                }
+                                case Outcome.RetryAfter r -> throw new RetryOutcomeException(r.delay(), r.reason());
+                                case Outcome.DeadLetter d -> throw new DeadLetterOutcomeException(d.reason(), d.cause());
+                                case Outcome.Pause p -> throw new PauseOutcomeException(p.reason());
+                            }
+                        }
+                        if (committedTx != null) {
+                            committedTx.committed();
+                        }
+                    } catch (FeedChangedException | PauseOutcomeException e) {
+                        throw e;
+                    } catch (Throwable t) {
+                        Failures.rethrowFatal(t);
+                        if (interrupted()) {
+                            throw Failures.asException(t);
+                        }
+                        Exception e = Failures.asException(t);
+                        Duration retryAfter = t instanceof RetryOutcomeException r
+                            ? r.delay : feed.options().backoff(parked.attempts() + 1);
+                        store.parkedKeyFailed(feed.name(), row.partition(), parked.shardKey(), truncate(e.toString()), retryAfter);
+                        failedThisTurn.add(parked.shardKey());
+                    }
+                }
+            }
+        }
+
+        /**
+         * Processes a page using key-sharded concurrent commit lanes and optional per-key parking
+         * ({@link KeyErrorPolicy#PARK_KEY}) so a failing key never blocks other keys on the partition.
+         */
+        private void processKeyedLanes(FeedStep<E> step) throws Exception {
+            List<Entry<E>> wrapped = feed.wrap(row, step.entries());
+            Map<Entry<E>, @Nullable String> beforeCursors = new HashMap<>(wrapped.size());
+            boolean bounded = feed.source().supports(Bounded.class);
+            boolean backward = !row.isReplay() && feed.readsBackward(row.scanned());
+            if (bounded) {
+                String prev = backward ? null : row.cursor();
+                for (Entry<E> entry : wrapped) {
+                    beforeCursors.put(entry, prev);
+                    prev = entry.cursor();
+                }
+            }
+            List<Entry<E>> kept = feed.filter(wrapped);
+            accepted += kept.size();
+            List<Entry<E>> coalesced = feed.coalesce(kept);
+            if (lease != null) {
+                lease.check();
+            }
+            List<Entry<E>> enriched = feed.runAsyncSteps(coalesced);
+            if (lease != null) {
+                lease.check();
+            }
+            if (enriched.isEmpty()) {
+                try (FeedTx tx = new FeedTx(dataSource, false)) {
+                    advance(tx, step, true);
+                }
+                return;
+            }
+
+            boolean parkOnError = feed.keyErrorPolicy() == KeyErrorPolicy.PARK_KEY;
+            Set<String> distinctKeys = new LinkedHashSet<>();
+            List<ShardedEntry<E>> sharded = new ArrayList<>(enriched.size());
+            for (int i = 0; i < enriched.size(); i++) {
+                Entry<E> entry = enriched.get(i);
+                String key = feed.shardKey(entry);
+                if (key != null) {
+                    distinctKeys.add(key);
+                }
+                String before = i < coalesced.size() ? beforeCursors.get(coalesced.get(i)) : row.cursor();
+                sharded.add(new ShardedEntry<>(entry, key, before));
+            }
+            Set<String> alreadyParked = parkOnError
+                ? store.activeParkedKeys(feed.name(), row.partition(), distinctKeys)
+                : Set.of();
+
+            int laneCount = Math.min(sharded.size(), Math.max(1, feed.commitLanes()));
+            Map<Integer, List<ShardedEntry<E>>> buckets = new TreeMap<>();
+            int rr = 0;
+            for (ShardedEntry<E> item : sharded) {
+                int lane = item.shardKey() != null
+                    ? Math.floorMod(item.shardKey().hashCode(), laneCount)
+                    : (rr++ % laneCount);
+                buckets.computeIfAbsent(lane, _ -> new ArrayList<>()).add(item);
+            }
+
+            List<LaneResult> results = new ArrayList<>(buckets.size());
+            if (buckets.size() == 1) {
+                results.add(runCommitLane(buckets.values().iterator().next(), alreadyParked, parkOnError, step.keepsKeys()));
+            } else {
+                try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                    List<Future<LaneResult>> futures = new ArrayList<>(buckets.size());
+                    for (List<ShardedEntry<E>> bucket : buckets.values()) {
+                        futures.add(executor.submit(() -> runCommitLane(bucket, alreadyParked, parkOnError, step.keepsKeys())));
+                    }
+                    for (Future<LaneResult> future : futures) {
+                        try {
+                            results.add(future.get());
+                        } catch (ExecutionException e) {
+                            futures.forEach(f -> f.cancel(true));
+                            Throwable cause = e.getCause();
+                            if (cause instanceof Exception ex) {
+                                throw ex;
+                            }
+                            if (cause instanceof Error err) {
+                                throw err;
+                            }
+                            throw new FeedException("Commit lane failed", cause);
+                        } catch (InterruptedException e) {
+                            futures.forEach(f -> f.cancel(true));
+                            Thread.currentThread().interrupt();
+                            throw e;
+                        }
+                    }
+                }
+            }
+
+            for (LaneResult r : results) {
+                ingested += r.ingested();
+                if (r.tx() != null) {
+                    laneCommitted.add(r.tx());
+                }
+            }
+            try (FeedTx tx = new FeedTx(dataSource, false)) {
+                advance(tx, step, true);
+            }
+        }
+
+        private LaneResult runCommitLane(
+            List<ShardedEntry<E>> items,
+            Set<String> alreadyParked,
+            boolean parkOnError,
+            boolean keepKeys
+        ) throws Exception {
+            int laneIngested = 0;
+            int laneParked = 0;
+            Set<String> parkedInLane = new HashSet<>(alreadyParked);
+            FeedTx committedTx = null;
+            try (FeedTx tx = new FeedTx(dataSource, false)) {
+                for (ShardedEntry<E> item : items) {
+                    if (lease != null) {
+                        lease.check();
+                    }
+                    Entry<E> entry = item.entry();
+                    String shardKey = item.shardKey();
+                    if (parkOnError && shardKey != null && parkedInLane.contains(shardKey)) {
+                        store.putParkedKey(tx.connection(), row, shardKey, item.beforeCursor(), entry.cursor(),
+                            "Queued behind parked key " + shardKey, feed.options().backoff(1));
+                        laneParked++;
+                        continue;
+                    }
+                    FeedTx.Mark mark = tx.mark();
+                    try {
+                        List<Entry<E>> unseen = unseen(tx, List.of(entry), keepKeys);
+                        if (unseen.isEmpty()) {
+                            continue;
+                        }
+                        if (feed.isShadow()) {
+                            recordShadowComparisons(unseen);
+                        }
+                        FeedTx.@Nullable Mark dryRunMark = feed.isDryRunRollback() ? tx.mark() : null;
+                        Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts, logs));
+                        switch (outcome) {
+                            case Outcome.Ok _ -> {
+                                tx.flush();
+                                if (dryRunMark != null) {
+                                    tx.undo(dryRunMark);
+                                }
+                                laneIngested += unseen.size();
+                            }
+                            case Outcome.Skip _ -> {
+                                tx.flush();
+                                if (dryRunMark != null) {
+                                    tx.undo(dryRunMark);
+                                }
+                            }
+                            case Outcome.RetryAfter r -> throw new RetryOutcomeException(r.delay(), r.reason());
+                            case Outcome.DeadLetter d -> throw new DeadLetterOutcomeException(d.reason(), d.cause());
+                            case Outcome.Pause p -> throw new PauseOutcomeException(p.reason());
+                        }
+                    } catch (FeedChangedException | PauseOutcomeException e) {
+                        throw e;
+                    } catch (Throwable t) {
+                        Failures.rethrowFatal(t);
+                        if (!parkOnError || shardKey == null || interrupted()) {
+                            throw Failures.asException(t);
+                        }
+                        tx.undo(mark);
+                        Duration retryAfter = t instanceof RetryOutcomeException r
+                            ? r.delay : feed.options().backoff(1);
+                        store.putParkedKey(tx.connection(), row, shardKey, item.beforeCursor(), entry.cursor(),
+                            truncate(t.toString()), retryAfter);
+                        parkedInLane.add(shardKey);
+                        laneParked++;
+                    }
+                }
+                if (tx.opened() != null) {
+                    tx.commit();
+                    committedTx = tx;
+                }
+            }
+            return new LaneResult(laneIngested, laneParked, committedTx);
         }
 
         /** Handles the page and moves on. Entries that fail are rejected, if that is allowed, or {@link #halt} it. */
@@ -452,7 +711,7 @@ final class FeedPoller {
             }
             if (poison.decoded()) {
                 Entry<E> wrapped = feed.wrap(row, List.of(poison.entry())).getFirst();
-                feed.deadLetter(wrapped, cause, new FeedContext(row, tx, contexts));
+                feed.deadLetter(wrapped, cause, new FeedContext(row, tx, contexts, logs));
                 tx.flush();
             }
             keep(tx, poison, error);
@@ -497,7 +756,7 @@ final class FeedPoller {
                     recordShadowComparisons(unseen);
                 }
                 FeedTx.@Nullable Mark dryRunMark = feed.isDryRunRollback() ? tx.mark() : null;
-                Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts));
+                Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts, logs));
                 switch (outcome) {
                     case Outcome.Ok _ -> {
                         tx.flush();
@@ -575,6 +834,9 @@ final class FeedPoller {
         }
 
         private void afterCommit() {
+            for (FeedTx laneTx : laneCommitted) {
+                laneTx.committed();
+            }
             if (committed != null) {
                 committed.committed();
             }

@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedHealth;
 import io.github.khopland.tidemark.FeedHealth.Kind;
 import io.github.khopland.tidemark.FeedHealth.Problem;
@@ -30,21 +29,18 @@ final class FeedHealthTest {
     private final MemoryFeed<String> source = MemoryFeed.of();
     private final AtomicBoolean broken = new AtomicBoolean();
 
-    private final class OrdersFeed implements FeedDefinition<String> {
-        @Override
-        public FeedSpec<String> spec() {
-            return FeedSpec.of(OrdersFeed.class)
-                .from(source)
-                .forEach((_, _) -> {
-                    if (broken.get()) {
-                        throw new IllegalStateException("no such customer");
-                    }
-                });
-        }
+    private FeedSpec<String> ordersFeed() {
+        return FeedSpec.named("orders")
+            .from(source)
+            .forEach((_, _) -> {
+                if (broken.get()) {
+                    throw new IllegalStateException("no such customer");
+                }
+            });
     }
 
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(new OrdersFeed());
+    final FeedTester tester = FeedTester.of(ordersFeed());
 
     @Test
     void aFailingPartitionIsDownUntilItWorks() {
@@ -69,7 +65,7 @@ final class FeedHealthTest {
 
     @Test
     void theEffectWaitsForTheGracePeriod() {
-        Feeds feeds = tester.node(builder -> builder.definition(new OrdersFeed()).overrideFeedOptions("orders",
+        Feeds feeds = tester.node(builder -> builder.spec(ordersFeed()).overrideFeedOptions("orders",
             o -> o.healthOnError(FeedHealthAction.DEGRADED).healthGracePeriod(Duration.ofMinutes(5))));
         fail(feeds);
         assertThat(feeds.health().status()).isEqualTo(Status.UP);
@@ -89,7 +85,7 @@ final class FeedHealthTest {
         assertThat(health().problems()).extracting(Problem::partition, Problem::kind, Problem::effect, Problem::detail)
             .containsExactly(tuple(null, Kind.PAUSED, FeedHealthAction.IGNORE, "kari: broker maintenance"));
 
-        Feeds strict = tester.node(builder -> builder.definition(new OrdersFeed())
+        Feeds strict = tester.node(builder -> builder.spec(ordersFeed())
             .overrideFeedOptions("orders", o -> o.healthOnPause(FeedHealthAction.DOWN)));
         assertThat(strict.health().status()).isEqualTo(Status.DOWN);
         tester.feed("orders").resume();
@@ -135,7 +131,7 @@ final class FeedHealthTest {
 
     @Test
     void feedsThatDoNotRunAreStopped() {
-        try (Feeds feeds = Feeds.builder(tester.dataSource()).definition(new OrdersFeed()).build()) {
+        try (Feeds feeds = Feeds.builder(tester.dataSource()).spec(ordersFeed()).build()) {
             assertThat(feeds.health().status()).isEqualTo(Status.STOPPED);
         }
         tester.feeds().close();

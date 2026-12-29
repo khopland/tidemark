@@ -2,9 +2,9 @@ package io.github.khopland.tidemark.spring;
 
 import java.util.List;
 
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.test.MemoryFeed;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.generate.DefaultGenerationContext;
@@ -31,30 +31,16 @@ class HandlerHintsTest {
 
     interface Events extends PublishedFeed<Event> {}
 
-    static final class EventReader implements FeedDefinition<Event> {
-        @Override
-        public FeedSpec<Event> spec() {
-            throw new UnsupportedOperationException();
-        }
-    }
-
-    static final class OrderFeed implements FeedDefinition<List<Order>> {
-        @Override
-        public FeedSpec<List<Order>> spec() {
-            throw new UnsupportedOperationException();
-        }
-    }
-
     @Configuration
     static class Config {
         @Bean
-        EventReader events() {
-            return new EventReader();
+        FeedSpec<Event> events() {
+            return FeedSpec.named("events").from(MemoryFeed.<Event>of()).forEach((_, _) -> {});
         }
 
         @Bean
-        OrderFeed orders() {
-            return new OrderFeed();
+        FeedSpec<List<Order>> orders() {
+            return FeedSpec.named("orders").from(MemoryFeed.<List<Order>>of()).forEach((_, _) -> {});
         }
     }
 
@@ -80,7 +66,7 @@ class HandlerHintsTest {
     @Test
     void findsWhatFeedsReadAndPublish() {
         assertThat(HandlerHints.entriesOf(ResolvableType.forClass(Events.class))).containsExactly(Event.class);
-        assertThat(HandlerHints.entriesOf(ResolvableType.forClass(EventReader.class))).containsExactly(Event.class);
+        assertThat(HandlerHints.entriesOf(ResolvableType.forClassWithGenerics(FeedSpec.class, Event.class))).containsExactly(Event.class);
         assertThat(HandlerHints.entriesOf(ResolvableType.forClass(String.class))).isEmpty();
     }
 }

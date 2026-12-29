@@ -62,15 +62,13 @@ public record TidemarkProperties(
      * @param retryDeadLettersOnRestart automatically retry dead letters after a local hot-restart
      * @param studioEnabled             auto-mount local-only Tidemark Studio UI at {@code studioPath}
      * @param studioPath                mount path for the local Studio UI (default {@code /tidemark/studio})
-     * @param mcpEnabled                opt-in local-only (127.0.0.1) Debug MCP JSON-RPC endpoint for AI coding tools
      */
     public record Dev(
         @DefaultValue("false") boolean enabled,
         @DefaultValue("true") boolean fastTimings,
         @DefaultValue("false") boolean retryDeadLettersOnRestart,
         @DefaultValue("true") boolean studioEnabled,
-        @DefaultValue("/tidemark/studio") String studioPath,
-        @DefaultValue("false") boolean mcpEnabled
+        @DefaultValue("/tidemark/studio") String studioPath
     ) {}
 
     /**

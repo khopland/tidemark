@@ -44,21 +44,18 @@ final class TidemarkDevToolsTest {
         app.withPropertyValues("tidemark.auto-start=false").run(ctx -> {
             assertThat(ctx).doesNotHaveBean("tidemarkDevFastTimings");
             assertThat(ctx).doesNotHaveBean("tidemarkDevStudioRoutes");
-            assertThat(ctx).doesNotHaveBean("tidemarkDevMcpRoute");
         });
     }
 
     @Test
-    void devModeTunesPollIntervalAndMountsLocalStudioAndOptInMcp() {
+    void devModeTunesPollIntervalAndMountsLocalStudio() {
         app.withPropertyValues(
             "tidemark.auto-start=false",
-            "tidemark.dev.enabled=true",
-            "tidemark.dev.mcp-enabled=true"
+            "tidemark.dev.enabled=true"
         ).run(ctx -> {
             assertThat(ctx).hasNotFailed();
             assertThat(ctx).hasBean("tidemarkDevFastTimings");
             assertThat(ctx).hasBean("tidemarkDevStudioRoutes");
-            assertThat(ctx).hasBean("tidemarkDevMcpRoute");
             Feeds feeds = ctx.getBean(Feeds.class);
             assertThat(feeds.feeds().getFirst().options().pollInterval()).isEqualTo(Duration.ofSeconds(1));
         });

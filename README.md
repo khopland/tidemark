@@ -111,7 +111,7 @@ scope `read:packages`. Put it in `~/.m2/settings.xml`, under the id of the repos
 | `tidemark-web` | Atom, RSS, JSON Feed, CloudEvents 1.0, `WebhookSink` (HMAC-SHA256 + circuit breaker), `WebhookIngress`, HTTP APIs, SSE and log files |
 | `tidemark-studio` | Zero-dependency embeddable Ops UI and JSON API (`TidemarkStudio`) |
 | `tidemark-kafka` | A Kafka topic as a source or a sink |
-| `tidemark-spring-boot-starter` | Feeds as Spring Boot 4 beans, `@Transactional` publishing, DevTools integration, local Studio and opt-in localhost-only Debug MCP |
+| `tidemark-spring-boot-starter` | Feeds as Spring Boot 4 beans, `@Transactional` publishing, DevTools integration and loopback-only local Studio |
 | `tidemark-micrometer` | Metrics and traces, for Prometheus, OpenTelemetry and others |
 | `tidemark-test` | A JUnit extension, sources in memory and test kits for your own sources |
 

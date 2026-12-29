@@ -55,11 +55,11 @@ public final class Feed<E> {
 
     private final String name;
     private final FeedSpec<E> spec;
-    private final @Nullable Class<?> definitionType;
     private final @Nullable RelayHandler<?> relay;
     private final FeedSource source;
     private final FeedOptions options;
     private final FeedDirection direction;
+    private final @Nullable AimdController aimd;
     private volatile @Nullable Set<String> partitions;
     private volatile @Nullable Failure unlisted;
 
@@ -70,12 +70,12 @@ public final class Feed<E> {
     record Unlisted(Duration lasted, String error) {}
 
     @SuppressWarnings("unchecked")
-    Feed(String name, FeedSpec<E> spec, FeedOptions options, @Nullable Class<?> definitionType, @Nullable RelayHandler<?> relay) {
+    Feed(String name, FeedSpec<E> spec, FeedOptions options, @Nullable RelayHandler<?> relay) {
         this.name = name;
         this.spec = spec;
-        this.definitionType = definitionType;
         this.relay = relay;
         this.options = options;
+        this.aimd = spec.backpressure() instanceof Backpressure.Aimd a ? new AimdController(a, options.pageSize()) : null;
         FeedSource declared = Objects.requireNonNull(spec.source(), "Feed '" + name + "' has null source");
         this.source = declared instanceof LiveSource<?> live ? LiveBridge.of((LiveSource<E>) live) : declared;
         this.direction = Objects.requireNonNull(spec.direction(), "Feed '" + name + "' has null direction");
@@ -88,19 +88,18 @@ public final class Feed<E> {
             "requires a ReverseCursorSource for direction " + direction);
         check(options.poisonPolicy() != PoisonPolicy.DEAD_LETTER || !isRelay(), "is a sink relay, which can't dead-letter an entry");
         check(spec.stopWhenFn() == null || !acknowledged(), "reads an AckSource and does not support stopWhen");
-        check(spec.hasHandler(), "must configure onEntry(...), forEach(...), onPage(...), or forEachPage(...)");
+        check(spec.commitLanes() <= 1 || spec.keyFn() != null, "uses commitLanes > 1 without keyBy(...)");
+        check(spec.keyErrorPolicy() != KeyErrorPolicy.PARK_KEY || spec.keyFn() != null,
+            "uses KeyErrorPolicy.PARK_KEY without keyBy(...)");
+        check(spec.keyErrorPolicy() != KeyErrorPolicy.PARK_KEY || !acknowledged(),
+            "reads an AckSource and does not support KeyErrorPolicy.PARK_KEY");
+        check(spec.hasHandler(), "must configure onEntry(...), forEach(...), onPage(...), forEachPage(...), to(...), publishTo(...), or route(...)");
     }
 
     private void check(boolean ok, String problem) {
         if (!ok) {
             throw new IllegalStateException("Feed '" + name + "' " + problem);
         }
-    }
-
-    /** Resolves the persisted feed name for a {@link FeedDefinition} class. */
-    static String resolveName(Class<?> definitionClass) {
-        return checkName(Names.of(Objects.requireNonNull(definitionClass, "definitionClass"), FeedDefinition.class),
-            definitionClass.getName());
     }
 
     static String checkName(String name, Object from) {
@@ -130,11 +129,6 @@ public final class Feed<E> {
         return spec;
     }
 
-    /** The class of the definition, without framework proxies, or {@link FeedSpec} for inline specs. */
-    public Class<?> definitionType() {
-        return definitionType != null ? Names.unwrapProxy(definitionType) : FeedSpec.class;
-    }
-
     public FeedSource source() {
         return source;
     }
@@ -149,6 +143,43 @@ public final class Feed<E> {
 
     public Set<String> upstreamFeeds() {
         return spec.upstreamFeeds();
+    }
+
+    public Priority priority() {
+        return spec.priority();
+    }
+
+    public int effectivePageSize() {
+        return aimd != null ? aimd.pageSize() : options.pageSize();
+    }
+
+    void recordPageSuccess(long durationNanos, int rawEntries) {
+        if (aimd != null) {
+            aimd.recordSuccess(durationNanos, rawEntries);
+        }
+    }
+
+    void recordPageFailure() {
+        if (aimd != null) {
+            aimd.recordFailure();
+        }
+    }
+
+    public int commitLanes() {
+        return spec.commitLanes();
+    }
+
+    KeyErrorPolicy keyErrorPolicy() {
+        return spec.keyErrorPolicy();
+    }
+
+    boolean usesKeyedCommitLanes() {
+        return spec.keyFn() != null && (spec.commitLanes() > 1 || spec.keyErrorPolicy() == KeyErrorPolicy.PARK_KEY);
+    }
+
+    @Nullable String shardKey(Entry<E> entry) {
+        var keyFn = spec.keyFn();
+        return keyFn != null ? keyFn.apply(entry) : null;
     }
 
     /** Whether a partition is read backward, given whether its first backward scan is done. */

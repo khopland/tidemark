@@ -115,6 +115,7 @@
     </div>
     <div class="tabs">
       <button class="tab active" onclick="setDrawerTab('dlq', this)">Dead Letters</button>
+      <button class="tab" onclick="setDrawerTab('parked', this)">Parked Keys</button>
       <button class="tab" onclick="setDrawerTab('peek', this)">Peek Cursor</button>
       <button class="tab" onclick="setDrawerTab('shadow', this)">Shadow Diffs</button>
       <button class="tab" onclick="setDrawerTab('ops', this)">Seek &amp; Reset</button>
@@ -201,7 +202,7 @@ function render() {
         <span class="name" onclick="openDrawer('${f.name}')">${f.name}</span>
         <span class="badge ${f.paused ? 'DEGRADED' : f.partitions.some(p=>p.failures>0) ? 'DOWN' : 'UP'}">${f.paused ? 'PAUSED' : f.partitions.some(p=>p.failures>0) ? 'FAILING' : 'ACTIVE'}</span>
       </div>
-      <div class="meta">Direction: ${f.direction} · DLQ: <strong>${f.deadLetters}</strong>${f.shadowOf ? ` · <span class="badge DEGRADED">SHADOW of ${f.shadowOf} (${f.shadowDiffs} diffs)</span>` : ''}${f.upstreams.length ? ' · Upstream: ' + f.upstreams.join(', ') : ''}</div>
+      <div class="meta">Direction: ${f.direction} · Priority: <strong>${f.priority || 'NORMAL'}</strong>${f.commitLanes > 1 ? ` · Lanes: <strong>${f.commitLanes}</strong>` : ''}${f.effectivePageSize ? ` · Page: ${f.effectivePageSize}` : ''} · DLQ: <strong>${f.deadLetters}</strong>${f.shadowOf ? ` · <span class="badge DEGRADED">SHADOW of ${f.shadowOf} (${f.shadowDiffs} diffs)</span>` : ''}${f.upstreams.length ? ' · Upstream: ' + f.upstreams.join(', ') : ''}</div>
       <table>
         <thead><tr><th>Partition</th><th>Ingested</th><th>Lag</th><th>Failures</th></tr></thead>
         <tbody>${f.partitions.map(p => `
@@ -282,6 +283,17 @@ async function loadDrawer() {
         </div>
       </div>
     `).join('') : '<div class="sub">No dead letters.</div>';
+  } else if (drawerTab === 'parked') {
+    const parked = await (await fetch(`api/feeds/${encodeURIComponent(drawerFeed)}/parked-keys?limit=50`)).json();
+    body.innerHTML = parked.length ? parked.map(p => `
+      <div class="card" style="margin-bottom:8px">
+        <div class="card-head"><span class="mono">key=${p.shardKey} · p/${p.partition} · cursor=${p.cursor ?? '—'}</span><span class="sub">attempts=${p.attempts} · retry=${p.nextRetryAt}</span></div>
+        <div class="err-text" style="margin-bottom:8px">${p.error}</div>
+        <div class="actions">
+          <button class="danger" onclick="act('${drawerFeed}','discard-parked-key','?key=${encodeURIComponent(p.shardKey)}')">Discard Key</button>
+        </div>
+      </div>
+    `).join('') : '<div class="sub">No parked keys.</div>';
   } else if (drawerTab === 'peek') {
     const p = await (await fetch(`api/feeds/${encodeURIComponent(drawerFeed)}/peek?limit=10`)).json();
     body.innerHTML = p.error

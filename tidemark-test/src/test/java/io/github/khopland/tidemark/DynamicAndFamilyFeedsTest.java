@@ -43,8 +43,8 @@ final class DynamicAndFamilyFeedsTest {
 
     @RegisterExtension
     final FeedTester tester = FeedTester.of(
-        new ReconcileFeed(reconcilePartitioned, resetEvents::add),
-        new SupplierFeed(supplierPartitioned));
+        new ReconcileFeed(reconcilePartitioned, resetEvents::add).spec(),
+        new SupplierFeed(supplierPartitioned).spec());
 
     private void pollFeed(String feedName) {
         tester.read(feedName);
@@ -54,7 +54,7 @@ final class DynamicAndFamilyFeedsTest {
     void resetRunsOnResetAndReadsAgain() {
         reconcileSource.append("id-1", "id-2");
 
-        FeedClient<String> client = tester.feeds().of(ReconcileFeed.class);
+        FeedClient<?> client = tester.feed("reconcile-feed");
         pollFeed(client.name());
         assertThat(client.status().partitions()).hasSize(1);
         assertThat(client.status().partitions().getFirst().cursor()).isEqualTo("2");
@@ -78,7 +78,7 @@ final class DynamicAndFamilyFeedsTest {
         assertThat(supplierSources.get("alpha").openCount.get()).isEqualTo(1);
         assertThat(supplierSources.get("beta").openCount.get()).isZero();
 
-        FeedClient<String> client = tester.feeds().of(SupplierFeed.class);
+        FeedClient<?> client = tester.feed("supplier-feed");
         pollFeed(client.name());
         assertThat(supplierProcessed).containsExactly("alpha:a1");
 
@@ -105,7 +105,7 @@ final class DynamicAndFamilyFeedsTest {
     @Test
     void preStartRegisterAndOverrideFeedOptionsWorkAndFailFast() {
         // Already-started Feeds rejects late registration
-        assertThatThrownBy(() -> tester.feeds().register(new ExtraFeed(new InMemorySource())))
+        assertThatThrownBy(() -> tester.feeds().register(new ExtraFeed(new InMemorySource()).spec()))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("after start()");
 
@@ -115,9 +115,9 @@ final class DynamicAndFamilyFeedsTest {
 
         try (Feeds localFeeds = Feeds.builder(tester.dataSource()).readInBackground(false)
             .defaultFeedOptions(o -> o.concurrency(2))
-            .overrideFeedOptions(ConfigurableFeed.class, o -> o.pageSize(3).pollInterval(Duration.ofSeconds(7)))
+            .overrideFeedOptions("configurable", o -> o.pageSize(3).pollInterval(Duration.ofSeconds(7)))
                 .build()) {
-            localFeeds.register(new ConfigurableFeed(src));
+            localFeeds.register(new ConfigurableFeed(src).spec());
             assertThat(localFeeds.isRegistered("configurable")).isTrue();
             Feed<?> compiled = localFeeds.feeds().getFirst();
             assertThat(compiled.name()).isEqualTo("configurable");
@@ -126,13 +126,13 @@ final class DynamicAndFamilyFeedsTest {
             assertThat(compiled.options().pollInterval()).isEqualTo(Duration.ofSeconds(7));
 
             localFeeds.start();
-            assertThatThrownBy(() -> localFeeds.register(new ExtraFeed(new InMemorySource())))
+            assertThatThrownBy(() -> localFeeds.register(new ExtraFeed(new InMemorySource()).spec()))
                 .isInstanceOf(IllegalStateException.class);
         }
 
         // Unknown feed name in overrideFeedOptions fails fast
         try (Feeds unknownOverride = Feeds.builder(tester.dataSource())
-                .definition(new ConfigurableFeed(new InMemorySource()))
+                .spec(new ConfigurableFeed(new InMemorySource()).spec())
                 .overrideFeedOptions("nonexistent-feed", o -> o.pageSize(5))
                 .build()) {
             assertThatThrownBy(unknownOverride::start)
@@ -146,7 +146,7 @@ final class DynamicAndFamilyFeedsTest {
     // -------------------------------------------------------------------------
 
     @FeedName("reconcile-feed")
-    private final class ReconcileFeed implements FeedDefinition<String> {
+    private final class ReconcileFeed {
         private final PartitionedSource<String, Long> source;
         private final Consumer<String> onReset;
 
@@ -155,8 +155,7 @@ final class DynamicAndFamilyFeedsTest {
             this.onReset = onReset;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(ReconcileFeed.class)
                 .from(source)
                 .options(o -> o.pollInterval(Duration.ofSeconds(5)))
@@ -166,15 +165,14 @@ final class DynamicAndFamilyFeedsTest {
     }
 
     @FeedName("supplier-feed")
-    private final class SupplierFeed implements FeedDefinition<String> {
+    private final class SupplierFeed {
         private final PartitionedSource<String, Long> source;
 
         SupplierFeed(PartitionedSource<String, Long> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(SupplierFeed.class)
                 .from(source)
                 .options(o -> o.pollInterval(Duration.ofSeconds(5)))
@@ -182,15 +180,14 @@ final class DynamicAndFamilyFeedsTest {
         }
     }
 
-    private final class ConfigurableFeed implements FeedDefinition<String> {
+    private final class ConfigurableFeed {
         private final InMemorySource source;
 
         ConfigurableFeed(InMemorySource source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(ConfigurableFeed.class)
                 .from(source)
                 .options(o -> o.pageSize(25).pollInterval(Duration.ofSeconds(30)))
@@ -198,15 +195,14 @@ final class DynamicAndFamilyFeedsTest {
         }
     }
 
-    private final class ExtraFeed implements FeedDefinition<String> {
+    private final class ExtraFeed {
         private final InMemorySource source;
 
         ExtraFeed(InMemorySource source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(ExtraFeed.class)
                 .from(source)
                 .forEach((_, _) -> {});

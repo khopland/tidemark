@@ -15,7 +15,6 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
 import io.github.khopland.tidemark.Entry;
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
@@ -214,7 +213,7 @@ final class FailoverTest {
     @Test
     void aNodeThatStopsGivesBackWhatItInterrupts() throws Exception {
         Copy stuck = new Copy("stuck", source);
-        Feeds first = tester.node(feeds -> feeds.definition(stuck).lease(LEASE).shutdownTimeout(Duration.ZERO));
+        Feeds first = tester.node(feeds -> feeds.spec(stuck.spec()).lease(LEASE).shutdownTimeout(Duration.ZERO));
         Feeds second = node(new Copy("other", source), LEASE);
         append(1, 1);
         stuck.blockNext();
@@ -249,11 +248,11 @@ final class FailoverTest {
     // -------------------------------------------------------------------------
 
     private Feeds node(Copy handler, Duration lease) {
-        return tester.node(feeds -> feeds.definition(handler).lease(lease));
+        return tester.node(feeds -> feeds.spec(handler.spec()).lease(lease));
     }
 
     private Feeds node(FlakyDataSource network, Copy handler, Duration lease) {
-        return tester.node(network, feeds -> feeds.definition(handler).lease(lease).shutdownTimeout(Duration.ofSeconds(5)));
+        return tester.node(network, feeds -> feeds.spec(handler.spec()).lease(lease).shutdownTimeout(Duration.ofSeconds(5)));
     }
 
     private Thread read(Feeds node) {
@@ -297,7 +296,7 @@ final class FailoverTest {
 
     /** Copies entries to a table, and may stop halfway. */
     @FeedName("copy")
-    private static final class Copy implements FeedDefinition<String> {
+    private static final class Copy {
         private final String node;
         private final FeedSource source;
         private final AtomicBoolean interrupted = new AtomicBoolean();
@@ -324,8 +323,7 @@ final class FailoverTest {
             go.countDown();
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(Copy.class)
                 .<String>fromSource(source)
                 .options(o -> o.pollInterval(Duration.ofMillis(1)))

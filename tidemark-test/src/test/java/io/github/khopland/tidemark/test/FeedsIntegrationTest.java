@@ -12,7 +12,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.tidemark.Entry;
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
@@ -47,10 +46,10 @@ final class FeedsIntegrationTest {
 
     @RegisterExtension
     final FeedTester tester = FeedTester.of(
-        new OrdersFeed(boundedSource),
-        new BrokerFeed(queueSource, failQueueCommit, poisonFixed),
-        new DlqFeed(dlqSource),
-        new LiveFeed(pubSubSource));
+        new OrdersFeed(boundedSource).spec(),
+        new BrokerFeed(queueSource, failQueueCommit, poisonFixed).spec(),
+        new DlqFeed(dlqSource).spec(),
+        new LiveFeed(pubSubSource).spec());
 
     @Test
     void cursorPagingFilterPauseResumeSeekAndReplay() {
@@ -210,7 +209,7 @@ final class FeedsIntegrationTest {
 
         MemoryFeed<String> directSource = MemoryFeed.of();
         directSource.append(List.of("keep-1", "drop-me", "keep-2"));
-        try (Feeds node = tester.node(feeds -> feeds.definition(new DirectFeed(directSource)).readInBackground(true))) {
+        try (Feeds node = tester.node(feeds -> feeds.spec(new DirectFeed(directSource).spec()).readInBackground(true))) {
             assertThat(node.isRunning()).isTrue();
             long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
             while (System.nanoTime() < deadline && readDirectAudit().size() < 2) {
@@ -237,15 +236,14 @@ final class FeedsIntegrationTest {
     // -------------------------------------------------------------------------
 
     @FeedName("orders")
-    private final class OrdersFeed implements FeedDefinition<String> {
+    private final class OrdersFeed {
         private final BoundedListSource source;
 
         OrdersFeed(BoundedListSource source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(OrdersFeed.class)
                 .from(source)
                 .filter(entry -> !entry.value().startsWith("skip-"))
@@ -263,7 +261,7 @@ final class FeedsIntegrationTest {
     }
 
     @FeedName("broker")
-    private final class BrokerFeed implements FeedDefinition<String> {
+    private final class BrokerFeed {
         private final MemoryQueue<String> source;
         private final AtomicBoolean failCommit;
         private final AtomicBoolean poisonFixed;
@@ -274,8 +272,7 @@ final class FeedsIntegrationTest {
             this.poisonFixed = poisonFixed;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(BrokerFeed.class)
                 .from(source)
                 .options(options -> options.pageSize(10).pollInterval(Duration.ofSeconds(5)))
@@ -292,15 +289,14 @@ final class FeedsIntegrationTest {
     }
 
     @FeedName("dlq")
-    private final class DlqFeed implements FeedDefinition<String> {
+    private final class DlqFeed {
         private final MemoryQueue<String> source;
 
         DlqFeed(MemoryQueue<String> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(DlqFeed.class)
                 .from(source)
                 .options(options -> options.poisonPolicy(PoisonPolicy.DEAD_LETTER).pollInterval(Duration.ofSeconds(5)))
@@ -314,15 +310,14 @@ final class FeedsIntegrationTest {
     }
 
     @FeedName("live")
-    private final class LiveFeed implements FeedDefinition<String> {
+    private final class LiveFeed {
         private final MemoryPubSub<String> pubSubSource;
 
         LiveFeed(MemoryPubSub<String> pubSubSource) {
             this.pubSubSource = pubSubSource;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(LiveFeed.class)
                 .from(LiveBridge.of(pubSubSource, 100, Duration.ofMillis(50), Duration.ofSeconds(10)))
                 .options(options -> options.pageSize(10).pollInterval(Duration.ofSeconds(5)))
@@ -331,15 +326,14 @@ final class FeedsIntegrationTest {
     }
 
     @FeedName("direct")
-    private final class DirectFeed implements FeedDefinition<String> {
+    private final class DirectFeed {
         private final MemoryFeed<String> source;
 
         DirectFeed(MemoryFeed<String> source) {
             this.source = source;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(DirectFeed.class)
                 .from(source)
                 .filter(entry -> entry.value().startsWith("keep-"))

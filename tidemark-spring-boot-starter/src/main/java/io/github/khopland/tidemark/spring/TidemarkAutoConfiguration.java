@@ -6,7 +6,6 @@ import java.util.Objects;
 import javax.sql.DataSource;
 
 import io.github.khopland.tidemark.EventCodecs;
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedObserver;
 import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedSpec;
@@ -34,7 +33,7 @@ import org.springframework.transaction.ConfigurableTransactionManager;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Makes the {@link Feeds} of the application from its {@link FeedSpec}, {@link FeedDefinition},
+ * Makes the {@link Feeds} of the application from its {@link FeedSpec},
  * {@link FeedPublication}, {@link UpcasterRegistry} and {@link FeedObserver} beans, and starts and
  * stops them with it.
  */
@@ -103,13 +102,11 @@ public class TidemarkAutoConfiguration {
     SmartInitializingSingleton tidemarkRegistrar(
         Feeds feeds,
         ObjectProvider<FeedSpec<?>> specs,
-        ObjectProvider<FeedDefinition<?>> definitions,
         ObjectProvider<FeedPublication<?>> publications,
         ObjectProvider<ConfigurableTransactionManager> transactionManagers
     ) {
         return () -> {
             specs.orderedStream().forEach(feeds::register);
-            definitions.orderedStream().forEach(feeds::register);
             publications.orderedStream().forEach(feeds::register);
             transactionManagers.stream().forEach(SpringTransactionBinding::watch);
         };

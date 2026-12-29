@@ -9,7 +9,6 @@ import java.util.function.Consumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.tidemark.FeedClient;
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 
@@ -25,7 +24,7 @@ import org.junit.jupiter.api.extension.ExtensionContext;
  * MemoryFeed<String> source = MemoryFeed.of();
  *
  * @RegisterExtension
- * final FeedTester tester = FeedTester.of(feeds -> feeds.handler(new OrdersFeed(source)));
+ * final FeedTester tester = FeedTester.of(ordersSpec);
  *
  * @Test
  * void storesOrders() {
@@ -62,15 +61,6 @@ public final class FeedTester implements BeforeEachCallback, AfterEachCallback, 
         return of(builder -> {
             for (FeedSpec<?> spec : specs) {
                 builder.spec(spec);
-            }
-        });
-    }
-
-    /** Starts the feeds of these definitions before each test. */
-    public static FeedTester of(FeedDefinition<?>... definitions) {
-        return of(builder -> {
-            for (FeedDefinition<?> definition : definitions) {
-                builder.definition(definition);
             }
         });
     }

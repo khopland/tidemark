@@ -15,7 +15,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.tidemark.DedupScope;
-import io.github.khopland.tidemark.FeedDefinition;
 import io.github.khopland.tidemark.FeedDirection;
 import io.github.khopland.tidemark.FeedEvent;
 import io.github.khopland.tidemark.FeedFormat;
@@ -68,7 +67,7 @@ final class FeedImprovementsTest {
             tester.dataSource(), "rev_events", "id", rs -> rs.getString("payload"));
         List<String> seen = new CopyOnWriteArrayList<>();
 
-        try (Feeds feeds = tester.node(b -> b.readInBackground(true).definition(new JdbcRevFeed(sqlSource, seen)))) {
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true).spec(new JdbcRevFeed(sqlSource, seen).spec()))) {
             waitUntil(() -> feeds.feed("jdbc-rev").status().partitions().stream().anyMatch(PartitionStatus::initialScanDone));
             // Backward pass includes the newest row (5:e) down to 1:a in reverse order
             assertThat(seen).containsExactly("5:e", "4:d", "3:c", "2:b", "1:a");
@@ -117,7 +116,7 @@ final class FeedImprovementsTest {
         List<String> processed = new CopyOnWriteArrayList<>();
         AtomicInteger filterPageCalls = new AtomicInteger();
 
-        try (Feeds feeds = tester.node(b -> b.readInBackground(true).definition(new RunDedupFeed(source, processed, filterPageCalls)))) {
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true).spec(new RunDedupFeed(source, processed, filterPageCalls).spec()))) {
             waitUntil(() -> feeds.feed("run-dedup").status().partitions().stream().anyMatch(PartitionStatus::initialScanDone));
             // Backward pass across 3 pages of 2: p1:6 and p2:5 kept, older p1:3, p2:2, p1:1 deduplicated
             assertThat(processed).containsExactly("p1:6", "p2:5");
@@ -165,8 +164,8 @@ final class FeedImprovementsTest {
         List<String> skippedDlq = new CopyOnWriteArrayList<>();
 
         try (Feeds feeds = tester.node(b -> b.readInBackground(true)
-            .definition(new CursorDlqFeed(dlqSource, handled, dlqOut))
-            .definition(new CursorSkipFeed(skipSource, skippedHandled, skippedDlq)))) {
+            .spec(new CursorDlqFeed(dlqSource, handled, dlqOut).spec())
+            .spec(new CursorSkipFeed(skipSource, skippedHandled, skippedDlq).spec()))) {
             waitUntil(() -> handled.size() == 2 && dlqOut.size() == 1);
             assertThat(handled).containsExactlyInAnyOrder("ok1", "ok2");
             assertThat(dlqOut).containsExactly("poison:bad payload");
@@ -216,7 +215,7 @@ final class FeedImprovementsTest {
 
         try (Feeds feeds = tester.node(b -> b.readInBackground(true)
             .observer(observer)
-            .definition(new AutoStopFeed(source, attempts)))) {
+            .spec(new AutoStopFeed(source, attempts).spec()))) {
             waitUntil(() -> feeds.feed("auto-stop").status().partitions().stream().anyMatch(p -> p.partitionPaused() && p.failures() == 2)
                 && outcomes.contains(FeedObserver.PollOutcome.STOPPED));
             PartitionStatus st = feeds.feed("auto-stop").status().partitions().getFirst();
@@ -314,7 +313,7 @@ final class FeedImprovementsTest {
     interface SeqEvents extends PublishedFeed<String> {}
 
     @FeedName("jdbc-rev")
-    private final class JdbcRevFeed implements FeedDefinition<JdbcRow<String>> {
+    private final class JdbcRevFeed {
         private final JdbcFeedSource<String> source;
         private final List<String> seen;
 
@@ -323,8 +322,7 @@ final class FeedImprovementsTest {
             this.seen = seen;
         }
 
-        @Override
-        public FeedSpec<JdbcRow<String>> spec() {
+        FeedSpec<JdbcRow<String>> spec() {
             return FeedSpec.of(JdbcRevFeed.class)
                 .from(source)
                 .direction(FeedDirection.BACKWARD_THEN_FORWARD)
@@ -334,7 +332,7 @@ final class FeedImprovementsTest {
     }
 
     @FeedName("run-dedup")
-    private final class RunDedupFeed implements FeedDefinition<String> {
+    private final class RunDedupFeed {
         private final MemoryFeed<String> source;
         private final List<String> processed;
         private final AtomicInteger filterPageCalls;
@@ -345,8 +343,7 @@ final class FeedImprovementsTest {
             this.filterPageCalls = filterPageCalls;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(RunDedupFeed.class)
                 .from(source)
                 .direction(FeedDirection.BACKWARD_THEN_FORWARD)
@@ -362,7 +359,7 @@ final class FeedImprovementsTest {
     }
 
     @FeedName("cursor-dlq")
-    private final class CursorDlqFeed implements FeedDefinition<String> {
+    private final class CursorDlqFeed {
         private final MemoryFeed<String> source;
         private final List<String> handled;
         private final List<String> dlqOut;
@@ -373,8 +370,7 @@ final class FeedImprovementsTest {
             this.dlqOut = dlqOut;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(CursorDlqFeed.class)
                 .from(source)
                 .options(options -> options.poisonPolicy(PoisonPolicy.DEAD_LETTER).pollInterval(Duration.ofSeconds(1)))
@@ -391,7 +387,7 @@ final class FeedImprovementsTest {
     }
 
     @FeedName("cursor-skip")
-    private final class CursorSkipFeed implements FeedDefinition<String> {
+    private final class CursorSkipFeed {
         private final MemoryFeed<String> source;
         private final List<String> skippedHandled;
         private final List<String> skippedDlq;
@@ -402,8 +398,7 @@ final class FeedImprovementsTest {
             this.skippedDlq = skippedDlq;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(CursorSkipFeed.class)
                 .from(source)
                 .options(options -> options.poisonPolicy(PoisonPolicy.HALT).pollInterval(Duration.ofSeconds(1)))
@@ -419,7 +414,7 @@ final class FeedImprovementsTest {
     }
 
     @FeedName("auto-stop")
-    private final class AutoStopFeed implements FeedDefinition<String> {
+    private final class AutoStopFeed {
         private final MemoryFeed<String> source;
         private final AtomicInteger attempts;
 
@@ -428,8 +423,7 @@ final class FeedImprovementsTest {
             this.attempts = attempts;
         }
 
-        @Override
-        public FeedSpec<String> spec() {
+        FeedSpec<String> spec() {
             return FeedSpec.of(AutoStopFeed.class)
                 .from(source)
                 .options(options -> options.maxConsecutiveFailures(2)

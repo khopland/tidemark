@@ -81,6 +81,14 @@ final class FeedStore {
     private static final Sql SHADOW_DIFFS = sql("shadow_diffs");
     private static final Sql SHADOW_DIFF_CLEAR = sql("shadow_diff_clear");
     private static final Sql NOTIFY_WAKE = sql("notify_wake");
+    private static final Sql PARKED_KEYS_CHECK = sql("parked_keys_check");
+    private static final Sql PARKED_KEY_PUT = sql("parked_key_put");
+    private static final Sql PARKED_KEYS_DUE = sql("parked_keys_due");
+    private static final Sql PARKED_KEY_DELETE = sql("parked_key_delete");
+    private static final Sql PARKED_KEY_FAILED = sql("parked_key_failed");
+    private static final Sql PARKED_KEYS_LIST = sql("parked_keys_list");
+    private static final Sql PARKED_KEY_DISCARD = sql("parked_key_discard");
+    private static final Sql PARKED_KEY_CLEAR = sql("parked_key_clear");
 
     private final Db db;
 
@@ -573,5 +581,92 @@ final class FeedStore {
             db.sql(NOTIFY_WAKE).set("channel", channel).set("payload", payload).one(conn, _ -> Boolean.TRUE);
             return null;
         });
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-key parking (KeyErrorPolicy.PARK_KEY)
+    // -------------------------------------------------------------------------
+
+    Set<String> activeParkedKeys(String feed, String partition, Collection<String> keys) {
+        if (keys.isEmpty()) {
+            return Set.of();
+        }
+        return db.auto("check parked keys for " + feed, conn -> new HashSet<>(
+            db.sql(PARKED_KEYS_CHECK)
+                .set("feed", feed)
+                .set("partition", partition)
+                .set("keys", keys)
+                .list(conn, rs -> rs.getString("shard_key"))));
+    }
+
+    void putParkedKey(
+        Connection conn, FeedRow row, String shardKey, @Nullable String beforeCursor, @Nullable String cursor,
+        String error, Duration retryAfter
+    ) throws SQLException {
+        db.sql(PARKED_KEY_PUT)
+            .set("feed", row.feed())
+            .set("partition", row.reads())
+            .set("shard_key", shardKey)
+            .set("before_cursor", beforeCursor)
+            .set("cursor_value", cursor)
+            .set("error", error)
+            .set("retry_us", micros(retryAfter))
+            .update(conn);
+    }
+
+    List<ParkedKey> dueParkedKeys(String feed, String partition, int limit) {
+        return db.auto("read due parked keys for " + feed, conn -> db.sql(PARKED_KEYS_DUE)
+            .set("feed", feed)
+            .set("partition", partition)
+            .set("limit", limit)
+            .list(conn, FeedStore::parkedKey));
+    }
+
+    boolean deleteParkedKey(Connection conn, String feed, long id) throws SQLException {
+        return db.sql(PARKED_KEY_DELETE).set("feed", feed).set("id", id).update(conn) > 0;
+    }
+
+    void parkedKeyFailed(String feed, String partition, String shardKey, String error, Duration retryAfter) {
+        update("record parked key failure for " + feed + "/" + shardKey, db.sql(PARKED_KEY_FAILED)
+            .set("feed", feed)
+            .set("partition", partition)
+            .set("shard_key", shardKey)
+            .set("error", error)
+            .set("retry_us", micros(retryAfter)));
+    }
+
+    List<ParkedKey> parkedKeys(String feed, @Nullable String partition, int limit) {
+        return db.auto("list parked keys for " + feed, conn -> db.sql(PARKED_KEYS_LIST)
+            .set("feed", feed)
+            .set("partition", partition)
+            .set("limit", limit)
+            .list(conn, FeedStore::parkedKey));
+    }
+
+    int discardParkedKey(String feed, @Nullable String partition, String shardKey) {
+        return update("discard parked key " + shardKey + " on " + feed, db.sql(PARKED_KEY_DISCARD)
+            .set("feed", feed)
+            .set("partition", partition)
+            .set("shard_key", shardKey));
+    }
+
+    void clearParkedKeys(String feed, @Nullable String partition) {
+        update("clear parked keys for " + feed, db.sql(PARKED_KEY_CLEAR)
+            .set("feed", feed)
+            .set("partition", partition));
+    }
+
+    private static ParkedKey parkedKey(ResultSet rs) throws SQLException {
+        return new ParkedKey(
+            rs.getLong("id"),
+            rs.getString("feed_name"),
+            rs.getString("partition_name"),
+            rs.getString("shard_key"),
+            rs.getString("before_cursor"),
+            rs.getString("cursor_value"),
+            rs.getString("error"),
+            rs.getInt("attempts"),
+            Db.time(rs, "parked_at"),
+            Db.time(rs, "next_retry_at"));
     }
 }
