@@ -26,14 +26,16 @@ final class Dispatcher {
     /** How long a partition is read before it gives others a turn. */
     private static final Duration TURN = Duration.ofSeconds(1);
     private static final Duration NO_LIMIT = Duration.ofDays(365);
-    /** The longest a node takes to notice what other nodes changed when polling only. */
-    private static final long MAX_WAIT_MILLIS = 1_000;
+    /** How long to wait after taking has failed. */
+    private static final long RETRY_MILLIS = 1_000;
     /** Idle sleep when LISTEN/NOTIFY is actively delivering cross-node wakeups. */
     private static final long LISTEN_MAX_WAIT_MILLIS = 30_000;
     /** What is due but locked by somebody is tried again after this. */
     private static final long MIN_WAIT_MILLIS = 20;
     /** What gets due within this time is taken together, or within a twentieth of the shortest poll interval if that is less. */
     private static final long MAX_TOGETHER_MILLIS = 250;
+    /** How long a turn that found nothing may wait for others to end, so that sources that answer one by one share a statement too. */
+    private static final Duration LINGER = Duration.ofMillis(20);
     private static final Duration AFTER_INTERRUPT = Duration.ofSeconds(5);
     private static final Logger log = LoggerFactory.getLogger(Dispatcher.class);
 
@@ -42,6 +44,8 @@ final class Dispatcher {
     private final FeedPoller poller;
     private final Duration lease;
     private final @Nullable WakeListener wakeListener;
+    /** The longest a node takes to notice what other nodes changed when polling only. */
+    private final long maxIdleWaitMillis;
     private final Map<UUID, Lease> leases = new ConcurrentHashMap<>();
     private final GiveBacks giveBacks;
     private final ReentrantLock timer = new ReentrantLock();
@@ -53,20 +57,26 @@ final class Dispatcher {
     private final Thread taking = Thread.ofVirtual().name("tidemark-take").unstarted(this::takeWhileOpen);
     private final Thread renewing = Thread.ofVirtual().name("tidemark-renew").unstarted(this::renewWhileOpen);
     private volatile boolean open = true;
+    private volatile boolean background;
     /** Turns that still can't give their partitions back leave them to the end of the lease. */
     private volatile boolean abandoned;
 
-    Dispatcher(Map<String, Feed<?>> feeds, FeedStore store, FeedPoller poller, Duration lease, @Nullable WakeListener wakeListener) {
+    Dispatcher(
+        Map<String, Feed<?>> feeds, FeedStore store, FeedPoller poller, Duration lease, @Nullable WakeListener wakeListener,
+        Duration maxIdleWait
+    ) {
         this.feeds = feeds;
         this.store = store;
         this.poller = poller;
         this.lease = lease;
         this.wakeListener = wakeListener;
+        this.maxIdleWaitMillis = maxIdleWait.toMillis();
         this.giveBacks = new GiveBacks(store);
     }
 
     /** @param background false to read only when {@link #readDue} is called */
     void start(boolean background) {
+        this.background = background;
         renewing.start();
         if (background) {
             if (wakeListener != null) {
@@ -77,7 +87,8 @@ final class Dispatcher {
     }
 
     private long maxWaitMillis() {
-        return wakeListener != null && wakeListener.isListening() ? LISTEN_MAX_WAIT_MILLIS : MAX_WAIT_MILLIS;
+        return wakeListener != null && wakeListener.isListening()
+            ? Math.max(LISTEN_MAX_WAIT_MILLIS, maxIdleWaitMillis) : maxIdleWaitMillis;
     }
 
     boolean isOpen() {
@@ -149,7 +160,7 @@ final class Dispatcher {
         boolean failing = false;
         while (open) {
             startTake();
-            long wait = MAX_WAIT_MILLIS;
+            long wait = RETRY_MILLIS;
             try {
                 wait = takeDue();
                 failing = false;
@@ -283,7 +294,7 @@ final class Dispatcher {
             held.ending(turn != null ? turn.end() : new TurnEnd.Release(TURN, false)); // else the JVM itself fails
             Duration due = null;
             try {
-                due = giveBack(held, turn != null ? turn.row() : held.row());
+                due = turn != null && turn.givenBack() ? turn.due() : giveBack(held, turn != null ? turn.row() : held.row());
             } finally {
                 leases.remove(held.id());
                 ended(held.row().feed(), due);
@@ -306,7 +317,7 @@ final class Dispatcher {
      */
     private @Nullable Duration giveBack(Lease held, FeedRow row) {
         if (held.end() instanceof TurnEnd.Release release) {
-            Duration due = giveBacks.giveBack(new FeedStore.Ended(row, held.id(), release));
+            Duration due = giveBacks.giveBack(new FeedStore.Ended(row, held.id(), release), linger(row.feed(), release.delay()));
             if (due != null) {
                 return due;
             }
@@ -328,6 +339,12 @@ final class Dispatcher {
                 return null;
             }
         }
+    }
+
+    /** At most a twentieth of the delay. Nothing if somebody waits for the turn to end: the feed has no room, or the node stops. */
+    private Duration linger(String feed, Duration delay) {
+        Duration part = delay.dividedBy(20);
+        return !background || !open || full.contains(feed) ? Duration.ZERO : part.compareTo(LINGER) < 0 ? part : LINGER;
     }
 
     // -------------------------------------------------------------------------

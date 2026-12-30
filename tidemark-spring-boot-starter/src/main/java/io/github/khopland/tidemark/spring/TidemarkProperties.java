@@ -26,6 +26,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param lease            how long a partition stays with a node that has died before another reads it
  * @param shutdownTimeout  how long pages may take to finish when the application stops
  * @param keeperInterval   how often new partitions are looked for and what is old is deleted
+ * @param maxIdleWait      how long a node sleeps at most when nothing is due, and so may take to notice what others changed
+ * @param wakeMode         whether nodes tell each other of changes, on one more connection each, or find them by polling
  * @param defaults         options of every feed, which its handler can change
  * @param feeds            options by the name of the feed, over those of its handler
  * @param metrics          the gauges of tidemark-micrometer
@@ -41,6 +43,7 @@ public record TidemarkProperties(
     @DefaultValue("30s") Duration lease,
     @DefaultValue("30s") Duration shutdownTimeout,
     @DefaultValue("1m") Duration keeperInterval,
+    @DefaultValue("1s") Duration maxIdleWait,
     @DefaultValue("POLL_ONLY") WakeMode wakeMode,
     @DefaultValue Options defaults,
     @DefaultValue Map<String, Options> feeds,
@@ -49,10 +52,16 @@ public record TidemarkProperties(
 ) {
 
     /**
-     * @param enabled  whether there are gauges for lag, failures and dead letters
-     * @param interval how long to wait before the feeds are asked again
+     * @param enabled     whether there are gauges for lag, failures and dead letters
+     * @param interval    how long to wait before the feeds are asked again
+     * @param lagInterval how long to wait before the sources are asked for their lag again, or as long as {@code interval} if
+     *                    it isn't set. Zero for never
      */
-    public record Metrics(@DefaultValue("true") boolean enabled, @DefaultValue("15s") Duration interval) {}
+    public record Metrics(
+        @DefaultValue("true") boolean enabled,
+        @DefaultValue("15s") Duration interval,
+        @Nullable Duration lagInterval
+    ) {}
 
     /**
      * Local development settings (only active when Spring Boot DevTools is on the classpath or {@code tidemark.dev.enabled=true}).

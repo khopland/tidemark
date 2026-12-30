@@ -40,6 +40,13 @@ The timer and the counters, from `MicrometerFeedObserver`, are about the node, s
 come from the database, so each node says the same: take the highest. The gauges are read in the background every 15 seconds, and
 less often while the database is slow, so a scrape never waits for it.
 
+Each node asks every source for its lag as often as that, and `JdbcFeedSource` counts the rows that are left. If that costs too
+much, ask less often, or never with `Duration.ZERO`:
+
+```java
+FeedMetrics metrics = new FeedMetrics(feeds, Duration.ofSeconds(15), Duration.ofMinutes(5));
+```
+
 The sinks of a published feed are feeds as well: `tidemark.feed.lag` of `order-events-to-kafka` is what Kafka doesn't have yet.
 
 ## Dashboard and alerts

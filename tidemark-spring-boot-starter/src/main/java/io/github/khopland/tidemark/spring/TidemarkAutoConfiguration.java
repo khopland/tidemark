@@ -65,6 +65,7 @@ public class TidemarkAutoConfiguration {
             .lease(properties.lease())
             .shutdownTimeout(properties.shutdownTimeout())
             .keeperInterval(properties.keeperInterval())
+            .maxIdleWait(properties.maxIdleWait())
             .wakeMode(properties.wakeMode())
             .context(JdbcTemplate.class, ctx -> new JdbcTemplate(only(ctx.connection())))
             .context(JdbcClient.class, ctx -> JdbcClient.create(only(ctx.connection())))

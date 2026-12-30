@@ -5,6 +5,12 @@
 ### Performance
 - **Fewer transactions for many partitions:** A node takes partitions that are due at about the same time together, and gives back together those whose turns end together. A partition can be read up to a twentieth of the shortest poll interval late, at most 250 ms. Wake-ups are as fast as before.
 - **`clusterRateLimit` doesn't wait for the disk:** Each page took a permit in a transaction that was flushed.
+- **The last page of a turn gives the partition back:** It does so in its own transaction, which saves a transaction and an update for each poll that finds something. Not with `afterCommit`, `afterCompletion` or a queue, where something comes after the commit.
+- **Taking partitions is cheaper with many feeds:** Only the feeds that have something due are searched for it, and not each feed every time.
+- **The keeper asks once for all feeds:** Every node asked twice for each feed, every `keeperInterval`.
+- **`maxIdleWait` (`tidemark.max-idle-wait`):** How long a node sleeps at most when nothing is due, 1 second unless you set it.
+- **Lag can be read less often than the other gauges, or never:** `new FeedMetrics(feeds, interval, lagInterval)`, or `tidemark.metrics.lag-interval`. Partitions whose lag isn't known have no `tidemark.feed.lag` now, where it was `NaN`. `FeedAdmin.snapshot(...)` reads the status of feeds with or without their lag.
+- **`keepUntilSent` no longer asks the sinks for their lag** to find out which events can be deleted.
 
 ### Modular Publishing & Migration Features
 - **Split Feed Publishing into `tidemark-publish`:** Moved `PublishedFeed`, `FeedPublication`, `FeedPublisher`, `EventCodec`/`EventCodecs`/`JacksonEventCodecs`, `Upcaster`/`UpcasterRegistry`, `TransactionBinding`, `FeedFormat`/`FeedPage`/`FeedResponse`, `FeedLogSource`, and `PublishedTopicSource` into a dedicated optional module `tidemark-publish` (`io.github.khopland.tidemark.publish`), integrated with `Feeds` via the new `FeedExtension` SPI. Core-only feed consumers now depend on zero JSON libraries and create only 4 tables (`feed_schema_version`, `feed`, `feed_seen_key`, `feed_issue`); `tidemark-publish` adds `feed_log`, `feed_event`, `feed_event_seq`, and `feed_publish_schema_version` via `PublishSchema` and conditional `TidemarkPublishAutoConfiguration`.

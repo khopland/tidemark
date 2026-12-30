@@ -189,6 +189,37 @@ final class FailoverTest {
         assertThat(status(node).failures()).isZero();
     }
 
+    /** When nothing runs after the commit, the partition is given back in the page's own commit, and that answer can be lost too. */
+    @Test
+    void aLostAnswerToACommitThatGaveThePartitionBackDoesNotRepeatThePage() throws Exception {
+        FlakyDataSource network = new FlakyDataSource(tester.database().newPool(5));
+        Feeds node = node(network, new Copy("a", source).withoutAfterCommit(), LEASE);
+        append(1, 3);
+        network.loseNextCommitAnswer();
+        tester.read(node);
+        assertThat(seen()).containsExactly("1 a", "2 a", "3 a");
+        assertThat(status(node).failures()).as("the give-back committed with the page, so nothing failed there").isZero();
+        assertThat(count("tidemark.feed WHERE feed_name = 'copy' AND partition_name = '0' AND lease_id IS NULL")).isOne();
+
+        append(4, 4);
+        tester.advanceClock(Duration.ofSeconds(2));
+        tester.read(node);
+        assertThat(seen()).containsExactly("1 a", "2 a", "3 a", "4 a");
+    }
+
+    /** Such a page has no lease left once it has committed. Renewing finds that before the turn has its answer. */
+    @Test
+    void aTurnIsNotInterruptedWhileItGivesThePartitionBackWithItsPage() throws Exception {
+        FlakyDataSource network = new FlakyDataSource(tester.database().newPool(5));
+        Feeds node = node(network, new Copy("a", source).withoutAfterCommit(), Duration.ofSeconds(1));
+        append(1, 3);
+        network.delayNextCommitAnswer();
+        tester.read(node);
+        assertThat(network.interruptedCommit()).isFalse();
+        assertThat(seen()).containsExactly("1 a", "2 a", "3 a");
+        assertThat(status(node).failures()).isZero();
+    }
+
     @Test
     void aPartitionIsGivenBackOnceTheDatabaseIsThereAgain() throws Exception {
         FlakyDataSource network = new FlakyDataSource(tester.database().newPool(5));
@@ -283,6 +314,14 @@ final class FailoverTest {
         }
     }
 
+    private long count(String rows) throws SQLException {
+        try (Connection conn = tester.dataSource().getConnection(); Statement statement = conn.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT count(*) FROM " + rows)) {
+            assertThat(rs.next()).isTrue();
+            return rs.getLong(1);
+        }
+    }
+
     private List<String> seen() throws SQLException {
         List<String> seen = new ArrayList<>();
         try (Connection conn = tester.dataSource().getConnection(); Statement statement = conn.createStatement();
@@ -304,10 +343,17 @@ final class FailoverTest {
         private final List<String> committed = new ArrayList<>();
         private volatile CountDownLatch blocked = new CountDownLatch(0);
         private volatile CountDownLatch go = new CountDownLatch(0);
+        private boolean afterCommit = true;
 
         Copy(String node, FeedSource source) {
             this.node = node;
             this.source = source;
+        }
+
+        /** Leaves nothing to run after the commit, so that the partition is given back with the page. */
+        Copy withoutAfterCommit() {
+            afterCommit = false;
+            return this;
         }
 
         void blockNext() {
@@ -335,7 +381,9 @@ final class FailoverTest {
                         blocked.countDown();
                         go.await();
                         insert(conn, values.subList(1, values.size()));
-                        ctx.afterCommit(() -> committed.addAll(values));
+                        if (afterCommit) {
+                            ctx.afterCommit(() -> committed.addAll(values));
+                        }
                     } catch (InterruptedException e) {
                         interrupted.set(true);
                         throw e;

@@ -282,7 +282,7 @@ public final class Feeds implements AutoCloseable {
                 }
             })
             : null;
-        Dispatcher dispatcher = new Dispatcher(feeds, store, poller, config.lease, wakeListener);
+        Dispatcher dispatcher = new Dispatcher(feeds, store, poller, config.lease, wakeListener, config.maxIdleWait);
         holder[0] = dispatcher;
         FeedKeeper keeper = new FeedKeeper(feeds.values(), config.keeperInterval, dispatcher::isOpen, store, extensions, host);
         String notifyChannel = config.wakeMode == WakeMode.AUTO_LISTEN ? WakeListener.CHANNEL + "_" + config.schema : null;
@@ -443,6 +443,7 @@ public final class Feeds implements AutoCloseable {
 
     public static final class Builder {
         private static final Duration SHORTEST_LEASE = Duration.ofMillis(300);
+        private static final Duration SHORTEST_IDLE_WAIT = Duration.ofMillis(20);
 
         private final DataSource dataSource;
         private String schema = FeedSchema.DEFAULT_NAME;
@@ -457,6 +458,7 @@ public final class Feeds implements AutoCloseable {
         private final Map<String, Consumer<FeedOptions.Builder>> overrides = new LinkedHashMap<>();
         private Consumer<FeedOptions.Builder> defaults = _ -> {};
         private Duration keeperInterval = Duration.ofMinutes(1);
+        private Duration maxIdleWait = Duration.ofSeconds(1);
         private boolean readInBackground = true;
         private WakeMode wakeMode = WakeMode.POLL_ONLY;
 
@@ -544,6 +546,20 @@ public final class Feeds implements AutoCloseable {
                 throw new IllegalArgumentException("keeperInterval must be > 0");
             }
             this.keeperInterval = keeperInterval;
+            return this;
+        }
+
+        /**
+         * How long a node sleeps at most when it knows of nothing that is due (1 second). It is also how long it can take a node
+         * to notice what others changed: a {@code pollNow}, a new replay, or a feed that is resumed. Partitions that are due by
+         * their poll interval, and those of a node that died, don't wait for it. With {@link WakeMode#AUTO_LISTEN} it only counts
+         * while the node can't listen, unless it is more than 30 seconds.
+         */
+        public Builder maxIdleWait(Duration maxIdleWait) {
+            if (Objects.requireNonNull(maxIdleWait, "maxIdleWait").compareTo(SHORTEST_IDLE_WAIT) < 0) {
+                throw new IllegalArgumentException("maxIdleWait must be >= " + SHORTEST_IDLE_WAIT + ", not " + maxIdleWait);
+            }
+            this.maxIdleWait = maxIdleWait;
             return this;
         }
 

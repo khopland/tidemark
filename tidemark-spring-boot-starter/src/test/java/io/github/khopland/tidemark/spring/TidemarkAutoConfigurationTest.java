@@ -165,6 +165,12 @@ final class TidemarkAutoConfigurationTest {
     }
 
     @Test
+    void howLongANodeSleepsIsAProperty() {
+        app.withPropertyValues("tidemark.max-idle-wait=1ms").run(ctx ->
+            assertThat(ctx).getFailure().rootCause().hasMessageContaining("maxIdleWait"));
+    }
+
+    @Test
     void aMisspelledFeedFailsTheStart() {
         app.withPropertyValues("tidemark.feeds.nubmers.page-size=5").run(ctx ->
             assertThat(ctx).getFailure().rootCause().hasMessageContaining("unknown feed 'nubmers'"));
@@ -191,6 +197,12 @@ final class TidemarkAutoConfigurationTest {
             SimpleMeterRegistry registry = ctx.getBean(SimpleMeterRegistry.class);
             assertThat(registry.get(FeedMetrics.LAG).tag("feed", "numbers").gauges()).hasSize(1);
             assertThat(registry.get(MicrometerFeedObserver.INGESTED).tag("feed", "numbers").counter().count()).isEqualTo(2);
+        });
+        app.withBean(SimpleMeterRegistry.class).withPropertyValues("tidemark.metrics.lag-interval=0s").run(ctx -> {
+            ctx.getBean(FeedMetrics.class).refresh();
+            SimpleMeterRegistry registry = ctx.getBean(SimpleMeterRegistry.class);
+            assertThat(registry.find(FeedMetrics.LAG).gauges()).isEmpty();
+            assertThat(registry.find(FeedMetrics.FAILING).gauges()).isNotEmpty();
         });
         app.withBean(SimpleMeterRegistry.class).withPropertyValues("tidemark.metrics.enabled=false").run(ctx ->
             assertThat(ctx).hasSingleBean(MicrometerFeedObserver.class).doesNotHaveBean(FeedMetrics.class));

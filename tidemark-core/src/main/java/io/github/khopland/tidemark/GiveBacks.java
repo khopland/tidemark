@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.jspecify.annotations.Nullable;
@@ -14,8 +16,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Gives partitions back together whose turns end at about the same time. A turn never waits for others to end: whoever comes
- * first goes at once, and those that end meanwhile go together after that.
+ * Gives partitions back together whose turns end at about the same time. A turn that nothing waits for may wait a moment for
+ * others to end. Any other goes at once and takes along those that wait, and those that end meanwhile go together after that.
  */
 final class GiveBacks {
 
@@ -23,6 +25,8 @@ final class GiveBacks {
 
     private static final class Waiting {
         private final FeedStore.Ended turn;
+        /** Zero once another turn gives this back too. */
+        private final CountDownLatch taken = new CountDownLatch(1);
         private boolean sent;
         private @Nullable Duration due;
 
@@ -43,10 +47,17 @@ final class GiveBacks {
     /**
      * Returns in how long the partition is due, or null if it has to be given back by itself: it may have been lost, somebody
      * has locked it, or the statement failed, perhaps because of another.
+     *
+     * @param linger how long to wait for others to end
      */
-    @Nullable Duration giveBack(FeedStore.Ended turn) {
+    @Nullable Duration giveBack(FeedStore.Ended turn, Duration linger) {
         Waiting mine = new Waiting(turn);
         waiting.add(mine);
+        try {
+            mine.taken.await(linger.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            // no reason to keep the partition
+        }
         sending.lock();
         try {
             if (!mine.sent) {
@@ -62,6 +73,7 @@ final class GiveBacks {
         List<Waiting> batch = new ArrayList<>();
         for (Waiting next = waiting.poll(); next != null; next = waiting.poll()) {
             next.sent = true;
+            next.taken.countDown();
             batch.add(next);
         }
         try {

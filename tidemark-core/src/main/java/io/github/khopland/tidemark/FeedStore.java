@@ -36,6 +36,7 @@ final class FeedStore {
         MOVE + " WHERE p.cursor_value IS NULL AND EXCLUDED.cursor_value IS NOT NULL");
     private static final Sql SEED = sql("put", "conflict",
         MOVE + " WHERE p.version = 0 AND p.items_ingested = 0 AND p.items_rejected = 0");
+    private static final Sql NOW = sql("now");
     private static final Sql ADVANCE = sql("advance");
     private static final Sql CLAIM = sql("claim");
     private static final Sql NEXT = sql("next");
@@ -173,6 +174,23 @@ final class FeedStore {
     /** Of each feed its own row first, then its partitions and replays. */
     List<FeedRow> rows(List<String> feeds) {
         return db.auto("read feeds " + feeds, conn -> db.sql(ROWS).set("feeds", feeds).list(conn, FeedRow::of));
+    }
+
+    /** The rows of feeds, how many dead letters each has, and the clock of the database. */
+    record StatusData(Instant now, List<FeedRow> rows, Map<String, Long> deadLetters) {}
+
+    /** Reads all of it in one round trip. */
+    StatusData statusData(List<String> feeds) {
+        return db.auto("read status of feeds " + feeds, conn -> {
+            try (Db.Results results = db.run(conn, List.of(
+                    db.sql(NOW), db.sql(ROWS).set("feeds", feeds), db.sql(LETTERS_COUNT).set("feeds", feeds)))) {
+                Instant now = results.list(rs -> Db.time(rs, "now")).getFirst();
+                List<FeedRow> rows = results.list(FeedRow::of);
+                Map<String, Long> counts = new HashMap<>();
+                results.list(rs -> counts.put(rs.getString("feed_name"), rs.getLong("letters")) == null);
+                return new StatusData(now, rows, counts);
+            }
+        });
     }
 
     @Nullable FeedRow row(String feed, String partition) {
@@ -327,36 +345,43 @@ final class FeedStore {
         update("wake " + feeds, db.sql(WAKE).set("feeds", feeds).set("partition", partition));
     }
 
+    /** A row that was moved, and in how long it is due if that also gave it back. */
+    record Moved(FeedRow row, @Nullable Duration due) {}
+
     /**
      * Moves {@code row} to where {@code step} leaves it, or returns null if it changed or was paused in the meantime.
      *
-     * @param conn    a transaction, or null for one of its own
-     * @param lease   what the row has to be taken with still
-     * @param healthy whether the page was handled to its end
-     * @param durable whether the transaction may not be lost in a crash
+     * @param conn     a transaction, or null for one of its own
+     * @param lease    what the row has to be taken with still
+     * @param healthy  whether the page was handled to its end
+     * @param durable  whether the transaction may not be lost in a crash
+     * @param giveBack null to keep the lease, or else after how long the partition is read again
      */
-    @Nullable FeedRow advance(
-        @Nullable Connection conn, FeedRow row, UUID lease, FeedStep<?> step, int ingested, int rejected, boolean healthy, boolean durable
+    @Nullable Moved advance(
+        @Nullable Connection conn, FeedRow row, UUID lease, FeedStep<?> step, int ingested, int rejected, boolean healthy,
+        boolean durable, @Nullable Duration giveBack
     ) throws SQLException {
         List<Db.Call> calls = new ArrayList<>(3);
         calls.add(db.sql(ADVANCE).set("id", row.id()).set("version", row.version()).set("lease", lease)
             .set("cursor", step.cursor()).set("lower", step.lower()).set("upper", step.upper())
             .set("scanned", step.scanned()).set("completed", step.completed())
-            .set("ingested", ingested).set("rejected", rejected).set("healthy", healthy));
+            .set("ingested", ingested).set("rejected", rejected).set("healthy", healthy)
+            .set("give_back", giveBack != null).set("delay_us", giveBack != null ? micros(giveBack) : 0L));
         if (!durable) {
             calls.add(db.asyncCommit());
         }
         if (step.runEnded()) {
             calls.add(endRun(row.id(), row.version() + 1, lease));
         }
-        Db.Work<@Nullable FeedRow> work = c -> {
+        Db.Work<@Nullable Moved> work = c -> {
             try (Db.Results results = db.run(c, calls)) {
-                List<FeedRow> moved = results.list(FeedRow::of);
+                List<Moved> moved = results.list(rs -> new Moved(FeedRow.of(rs),
+                    giveBack != null ? Duration.of(rs.getLong("wait_us"), ChronoUnit.MICROS) : null));
                 return moved.isEmpty() ? null : moved.getFirst();
             }
         };
         return conn != null ? work.run(conn)
-            : db.<@Nullable FeedRow>auto("advance " + row.feed() + "/" + row.partition(), work);
+            : db.<@Nullable Moved>auto("advance " + row.feed() + "/" + row.partition(), work);
     }
 
     /** Lets {@code count} more failing entries of the feed be rejected. */

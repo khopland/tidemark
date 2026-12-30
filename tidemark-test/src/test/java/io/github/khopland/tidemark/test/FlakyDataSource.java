@@ -7,16 +7,20 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 
-/** Connections that can be cut, as when a node loses the network, or that lose the answer to a commit. */
+/** Connections that can be cut, as when a node loses the network, or that lose the answer to a commit or wait for it. */
 final class FlakyDataSource implements DataSource {
 
     private final DataSource dataSource;
     private final Set<Connection> open = ConcurrentHashMap.newKeySet();
     private volatile boolean cut;
     private volatile boolean loseCommitAnswer;
+    private volatile boolean delayCommitAnswer;
+    private volatile boolean interruptedCommit;
+    private final AtomicInteger opened = new AtomicInteger();
 
     FlakyDataSource(DataSource dataSource) {
         this.dataSource = dataSource;
@@ -43,8 +47,29 @@ final class FlakyDataSource implements DataSource {
         loseCommitAnswer = true;
     }
 
+    /** The next transaction commits, but the answer comes only when other threads have opened two connections since. */
+    void delayNextCommitAnswer() {
+        delayCommitAnswer = true;
+    }
+
+    /** Whether who waited for an answer that was delayed was interrupted, which breaks the connection of a virtual thread. */
+    boolean interruptedCommit() {
+        return interruptedCommit;
+    }
+
+    private void delay() throws SQLException {
+        int two = opened.get() + 2;
+        try {
+            FailoverTest.await(() -> opened.get() >= two);
+        } catch (InterruptedException e) {
+            interruptedCommit = true;
+            throw new SQLException("Interrupted while committing", "08006", e);
+        }
+    }
+
     @Override
     public Connection getConnection() throws SQLException {
+        opened.incrementAndGet();
         if (cut) {
             throw new SQLException("The network is down", "08001");
         }
@@ -64,6 +89,10 @@ final class FlakyDataSource implements DataSource {
                 loseCommitAnswer = false;
                 conn.abort(Runnable::run);
                 throw new SQLException("Lost the connection while committing", "08006");
+            }
+            if (method.getName().equals("commit") && delayCommitAnswer) {
+                delayCommitAnswer = false;
+                delay();
             }
             return result;
         });

@@ -37,20 +37,29 @@ Three columns on the row of a partition or replay decide who reads it:
 | `next_poll_at` | When it is to be read next. Null while it is read, unless somebody asked for another poll meanwhile, and for a new row, which is due at once |
 
 **Take.** Each node has one thread, the `Dispatcher`, that takes what is due, as many partitions of a feed as it has room for
-(`concurrency`). One statement does it for all feeds, with `FOR UPDATE SKIP LOCKED`. It sets `lease_id`, `leased_until` and a
-null `next_poll_at`, and gives back the rows. A second statement in the same round trip tells when something is due next. The
-node sleeps until then, but at most a second, as other nodes don't tell it what they change. It sleeps for at least a twentieth of
-the shortest poll interval, or 250 ms if that is less, so that partitions due at about the same time are taken together. A
-partition can so be read that much late. A wake-up, and room that a feed was waiting for, don't wait for that.
+(`concurrency`). One statement does it for all feeds, with `FOR UPDATE SKIP LOCKED`. It first finds the feeds that have something
+due, and only looks for the rows of those. It sets `lease_id`, `leased_until` and a null `next_poll_at`, and gives back the rows.
+A second statement in the same round trip tells when something is due next. The node sleeps until then, but at most `maxIdleWait`
+(1 second), as other nodes don't tell it what they change. It sleeps for at least a twentieth of the shortest poll interval, or
+250 ms if that is less, so that partitions due at about the same time are taken together. A partition can so be read that much
+late. A wake-up, and room that a feed was waiting for, don't wait for that.
 
 **Read.** Each partition taken gets a virtual thread that reads page after page until there is nothing left, or for a second.
 No connection is held while the source is read.
 
-**Give back.** The turn ends with one statement: no lease, and `next_poll_at` after the poll interval, at once if there is more
-to read, or after a backoff if it failed. It keeps an earlier `next_poll_at` that somebody has set meanwhile, so no wake-up is
-lost to a poll that was too early to see what it was for. The statement tells when the partition is due, so the node knows without
-asking again. Turns that end while another is being given back share the next statement. It skips rows that are locked, since
-waiting for one while it holds others could end in a deadlock. What it skipped, and what failed, is given back by itself.
+**Give back.** The turn ends with one statement: no lease, and `next_poll_at` after the poll interval, at once if there is more to
+read, or after a backoff if it failed. It keeps an earlier `next_poll_at` that somebody has set meanwhile, so no wake-up is lost
+to a poll that was too early to see what it was for. The statement tells when the partition is due, so the node knows without
+asking again.
+
+Turns that end while another is being given back share the next statement. A turn that found nothing also waits up to 20 ms for
+others to end, or a twentieth of its poll interval if that is less, so that sources that answer one after the other share one too.
+It doesn't wait if its feed has no room for more, or if the node stops. The statement skips rows that are locked, since waiting
+for one while it holds others could end in a deadlock. What it skipped, and what failed, is given back by itself.
+
+The last page of a turn gives the partition back as it moves the position, in the transaction of the handler, which saves a
+transaction and an update of the row. Not if something is to run after the commit: `afterCommit`, `afterCompletion`, or what a
+queue is told. That comes before the next page, on any node, and so the partition is given back after it.
 
 **Keep.** A thread renews all leases of the node with one statement every third of the lease (30 seconds). A partition that
 isn't renewed is lost: its thread is interrupted.
@@ -82,7 +91,7 @@ sends to *other* systems can always be sent twice, and must be repeatable.
 | A node dies | Its partitions are due when their leases run out |
 | A node freezes and comes back | The others have read on; its page is rolled back, and its thread is interrupted |
 | Postgres is gone | Turns try to give back for as long as their lease lasts. After that the lease has run out |
-| The answer to a commit is lost | The turn counts as failed. The next one reads the position, and so goes on after the page |
+| The answer to a commit is lost | The next turn reads the position, and so goes on after the page. The turn counts as failed, unless the page gave the partition back too |
 | An asynchronous standby takes over without the last commits | Positions and what the pages wrote are gone together, and read again |
 
 An entry that is passed by gets a `'dead_letter'` row in `feed_issue` in the transaction that moves on, so neither is there without the
@@ -95,15 +104,15 @@ others find that it is gone. It moves nothing, and needs no lease.
   it can. It does so at most every 100 ms. An append in somebody else's transaction can't tell when that commits, so the node
   does it 100 ms later. If that is too early, the sinks see the event at their next poll.
 - **`pollNow`, `resume`, `seek`, a new replay** do the same for their partitions.
-- **Other nodes** see it within a second in the default `WakeMode.POLL_ONLY` mode (zero extra connections, compatible with
-  transaction poolers). Opt into `WakeMode.AUTO_LISTEN` for a single shared `LISTEN` connection per JVM with sub-10ms
-  cross-node wakeups and automatic fallback to polling.
+- **Other nodes** see it within `maxIdleWait` (1 second) in the default `WakeMode.POLL_ONLY` mode (zero extra connections,
+  compatible with transaction poolers). Opt into `WakeMode.AUTO_LISTEN` for a single shared `LISTEN` connection per JVM with
+  sub-10ms cross-node wakeups and automatic fallback to polling.
 
 ## Partitions that come and go
 
-The keeper asks the sources for their partitions at the start and every `keeperInterval`, and creates the rows that are
-missing. A partition that is due, but that the source no longer has, gets the `next_poll_at` `infinity`. The keeper makes it due
-when it is back.
+The keeper asks the sources for their partitions at the start and every `keeperInterval`, and creates the rows that are missing.
+One query reads the rows of all feeds, so that is all it costs when nothing is new. A partition that is due, but that the source
+no longer has, gets the `next_poll_at` `infinity`. The keeper makes it due when it is back.
 
 ## Tables of others
 

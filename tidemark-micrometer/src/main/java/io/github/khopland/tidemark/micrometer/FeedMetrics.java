@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.ToDoubleFunction;
 
 import io.github.khopland.tidemark.FeedAdmin;
@@ -64,7 +65,13 @@ public final class FeedMetrics implements MeterBinder, AutoCloseable {
     private record Key(String feed, String partition) {}
 
     /** What was read, and when: by the clock of the database, and of this JVM. */
-    private record Snapshot(Map<Key, PartitionStatus> partitions, Map<String, Long> deadLetters, Instant at, long nanos) {}
+    private record Snapshot(
+        Map<Key, PartitionStatus> partitions,
+        Map<Key, Long> lags,
+        Map<String, Long> deadLetters,
+        Instant at,
+        long nanos
+    ) {}
 
     /** The gauges in one registry. {@link MultiGauge} takes those away whose partition is gone. */
     private record Gauges(
@@ -73,21 +80,39 @@ public final class FeedMetrics implements MeterBinder, AutoCloseable {
 
     private final Feeds feeds;
     private final Duration interval;
+    private final @Nullable Duration lagInterval;
+    /** Held while the feeds are asked, not to ask the sources for their lag twice. */
+    private final ReentrantLock refreshing = new ReentrantLock();
     private final List<Gauges> bound = new ArrayList<>();
     private volatile @Nullable Snapshot latest;
+    /** When the sources were last asked for their lag, by {@link System#nanoTime()}. Guarded by {@link #refreshing}. */
+    private @Nullable Long lagRead;
     private @Nullable Thread reader;
     private volatile boolean closed;
 
     public FeedMetrics(Feeds feeds) {
-        this(feeds, Duration.ofSeconds(15));
+        this(feeds, Duration.ofSeconds(15), null);
     }
 
     /** @param interval how long to wait before the feeds are asked again */
     public FeedMetrics(Feeds feeds, Duration interval) {
+        this(feeds, interval, null);
+    }
+
+    /**
+     * @param interval    how long to wait before the feeds are asked again
+     * @param lagInterval how long to wait before the sources are asked for their lag again, which can cost them more, such as
+     *                    counting rows. Null for as often as the rest, zero for never
+     */
+    public FeedMetrics(Feeds feeds, Duration interval, @Nullable Duration lagInterval) {
         this.feeds = Objects.requireNonNull(feeds, "feeds");
-        this.interval = interval;
+        this.interval = Objects.requireNonNull(interval, "interval");
+        this.lagInterval = lagInterval;
         if (!interval.isPositive()) {
             throw new IllegalArgumentException("interval must be > 0, not " + interval);
+        }
+        if (lagInterval != null && lagInterval.isNegative()) {
+            throw new IllegalArgumentException("lagInterval must be >= 0, not " + lagInterval);
         }
     }
 
@@ -152,30 +177,57 @@ public final class FeedMetrics implements MeterBinder, AutoCloseable {
         return a.compareTo(b) >= 0 ? a : b;
     }
 
+    private boolean lagDue(long now) {
+        if (lagInterval == null) {
+            return true;
+        }
+        return lagInterval.isPositive() && (lagRead == null || now - lagRead >= lagInterval.toNanos());
+    }
+
     /** Reads the status of the feeds now, rather than when it is due. The feeds must have started. */
     public void refresh() {
-        FeedAdmin admin = feeds.admin().withQueryTimeout(QUERY_TIMEOUT);
-        long nanos = System.nanoTime();
-        Instant at = admin.databaseNow();
-        Map<Key, PartitionStatus> partitions = new HashMap<>();
-        Map<String, Long> deadLetters = new HashMap<>();
-        for (FeedStatus feed : admin.statuses()) {
-            deadLetters.put(feed.feed(), feed.deadLetters());
-            feed.partitions().stream().filter(partition -> !partition.completed())
-                .forEach(partition -> partitions.put(new Key(feed.feed(), partition.partition()), partition));
-        }
-        Snapshot snapshot = new Snapshot(partitions, deadLetters, at, nanos);
-        synchronized (this) {
-            if (closed || Thread.currentThread().isInterrupted()) {
-                return;
+        refreshing.lock();
+        try {
+            FeedAdmin admin = feeds.admin().withQueryTimeout(QUERY_TIMEOUT);
+            long nanos = System.nanoTime();
+            boolean withLag = lagDue(nanos);
+            FeedAdmin.Snapshot data = admin.snapshot(withLag);
+            Snapshot previous = latest;
+            Map<Key, PartitionStatus> partitions = new HashMap<>();
+            Map<Key, Long> lags = new HashMap<>();
+            Map<String, Long> deadLetters = new HashMap<>();
+            for (FeedStatus feed : data.statuses()) {
+                deadLetters.put(feed.feed(), feed.deadLetters());
+                for (PartitionStatus partition : feed.partitions()) {
+                    if (!partition.completed()) {
+                        Key key = new Key(feed.feed(), partition.partition());
+                        partitions.put(key, partition);
+                        Long lag = withLag ? partition.lag() : previous != null ? previous.lags.get(key) : null;
+                        if (lag != null) {
+                            lags.put(key, lag);
+                        }
+                    }
+                }
             }
-            latest = snapshot;
-            bound.forEach(gauges -> show(gauges, snapshot));
+            if (withLag) {
+                lagRead = nanos;
+            }
+            Snapshot snapshot = new Snapshot(partitions, lags, deadLetters, data.at(), nanos);
+            synchronized (this) {
+                if (closed || Thread.currentThread().isInterrupted()) {
+                    return;
+                }
+                latest = snapshot;
+                bound.forEach(gauges -> show(gauges, snapshot));
+            }
+        } finally {
+            refreshing.unlock();
         }
     }
 
     private void show(Gauges gauges, Snapshot snapshot) {
-        show(gauges.lag, snapshot, FeedMetrics::lag);
+        gauges.lag.register(snapshot.lags.keySet().stream().<MultiGauge.Row<?>>map(key ->
+            MultiGauge.Row.of(Tags.of("feed", key.feed, "partition", key.partition), this, metrics -> metrics.lag(key))).toList());
         show(gauges.failing, snapshot, partition -> partition.failing() ? 1 : 0);
         show(gauges.failures, snapshot, PartitionStatus::failures);
         show(gauges.paused, snapshot, partition -> partition.paused() ? 1 : 0);
@@ -199,15 +251,16 @@ public final class FeedMetrics implements MeterBinder, AutoCloseable {
         return partition != null ? value.applyAsDouble(partition) : Double.NaN;
     }
 
+    private double lag(Key key) {
+        Snapshot snapshot = latest;
+        Long lag = snapshot != null ? snapshot.lags.get(key) : null;
+        return lag != null ? lag : Double.NaN;
+    }
+
     private double deadLetters(String feed) {
         Snapshot snapshot = latest;
         Long count = snapshot != null ? snapshot.deadLetters.get(feed) : null;
         return count != null ? count : Double.NaN;
-    }
-
-    private static double lag(PartitionStatus partition) {
-        Long lag = partition.lag();
-        return lag != null ? lag : Double.NaN;
     }
 
     private double cursorAge(PartitionStatus partition) {

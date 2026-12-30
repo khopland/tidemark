@@ -57,6 +57,11 @@ final class FeedTx implements AutoCloseable {
         afterCompletion.add(action);
     }
 
+    /** Whether something is to run once this has committed. */
+    boolean hasCallbacks() {
+        return !afterCommit.isEmpty() || !afterCompletion.isEmpty();
+    }
+
     /** The connection, or null while nothing has needed one. */
     @Nullable Connection opened() {
         return conn;

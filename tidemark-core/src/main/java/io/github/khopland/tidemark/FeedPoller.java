@@ -78,12 +78,20 @@ final class FeedPoller {
         this.contexts = contexts;
     }
 
-    /** How a turn ended, and the row as it was then. */
-    record Turn(FeedRow row, TurnEnd end) {}
+    /**
+     * How a turn ended, and the row as it was then.
+     *
+     * @param givenBack whether its last page gave the partition back as it committed
+     * @param due       in how long the partition is due then, or null if that isn't known
+     */
+    record Turn(FeedRow row, TurnEnd end, boolean givenBack, @Nullable Duration due) {}
 
     /** Reads a partition or replay until nothing is left, or for as long as a turn may take. */
     <E> Turn read(Feed<E> feed, Lease lease, Duration limit) {
         long start = System.nanoTime();
+        Function<Boolean, TurnEnd.@Nullable Release> after = more -> !more ? new TurnEnd.Release(feed.options().pollInterval(), true)
+            : !running.getAsBoolean() || !lease.valid() || System.nanoTime() - start >= limit.toNanos()
+                ? new TurnEnd.Release(Duration.ZERO, true) : null;
         FeedRow row = lease.row();
         try (var _ = MDC.putCloseable("feed", feed.name());
              var _ = MDC.putCloseable("feed.partition", row.reads());
@@ -93,20 +101,20 @@ final class FeedPoller {
                 if (rateLimit != null && !row.isReplay()) {
                     FeedStore.RateLimitDecision decision = store.takeRateLimit(feed.name(), rateLimit);
                     if (!decision.allowed()) {
-                        return new Turn(row, new TurnEnd.Release(decision.retryAfter(), false));
+                        return new Turn(row, new TurnEnd.Release(decision.retryAfter(), false), false, null);
                     }
                 }
-                Page<E, ?> page = new Page<>(feed, row, lease);
+                Page<E, ?> page = new Page<>(feed, row, lease, after);
                 TurnEnd end = page.run();
                 row = page.row;
+                if (page.givenBack != null) {
+                    return new Turn(row, page.givenBack, true, page.due);
+                }
+                if (end == null) {
+                    end = after.apply(page.more);
+                }
                 if (end != null) {
-                    return new Turn(row, end);
-                }
-                if (!page.more) {
-                    return new Turn(row, new TurnEnd.Release(feed.options().pollInterval(), true));
-                }
-                if (!running.getAsBoolean() || !lease.valid() || System.nanoTime() - start >= limit.toNanos()) {
-                    return new Turn(row, new TurnEnd.Release(Duration.ZERO, true));
+                    return new Turn(row, end, false, null);
                 }
             }
         }
@@ -128,7 +136,7 @@ final class FeedPoller {
     /** Runs entries that no source gave through the feed, without moving it. */
     <E> int inject(Feed<E> feed, String partition, List<E> entries) throws Exception {
         FeedRow row = active(feed, partition);
-        Page<E, ?> page = new Page<>(feed, row, null);
+        Page<E, ?> page = new Page<>(feed, row, null, _ -> null);
         try (FeedTx tx = new FeedTx(dataSource, true);
              var _ = MDC.putCloseable("feed", feed.name());
              var _ = MDC.putCloseable("feed.partition", partition)) {
@@ -148,7 +156,7 @@ final class FeedPoller {
         DeadLetter letter = dead.letter();
         String partition = letter.partition();
         FeedRow row = active(feed, partition);
-        Page<E, ?> page = new Page<>(feed, row, null);
+        Page<E, ?> page = new Page<>(feed, row, null, _ -> null);
         try (var _ = MDC.putCloseable("feed", feed.name()); var _ = MDC.putCloseable("feed.partition", partition)) {
             E entry = feed.find(partition, dead.before(), Objects.requireNonNull(letter.cursor(), "cursor"));
             try (FeedTx tx = new FeedTx(dataSource, true)) {
@@ -174,9 +182,13 @@ final class FeedPoller {
 
         private final Feed<E> feed;
         private final @Nullable Lease lease;
+        private final Function<Boolean, TurnEnd.@Nullable Release> after;
         private FeedRow row;
         private @Nullable FeedTx committed;
         private boolean more;
+        /** How the turn ended, if the page gave the partition back as it committed, and in how long that is due. */
+        private TurnEnd.@Nullable Release givenBack;
+        private @Nullable Duration due;
         private int raw;
         private int accepted;
         private int ingested;
@@ -193,11 +205,15 @@ final class FeedPoller {
 
         private final List<FeedTx> laneCommitted = new ArrayList<>();
 
-        /** @param lease null for entries that don't move the feed */
-        Page(Feed<E> feed, FeedRow row, @Nullable Lease lease) {
+        /**
+         * @param lease null for entries that don't move the feed
+         * @param after how the turn ends after a page, given whether there is more to read, or null if it goes on
+         */
+        Page(Feed<E> feed, FeedRow row, @Nullable Lease lease, Function<Boolean, TurnEnd.@Nullable Release> after) {
             this.feed = feed;
             this.row = row;
             this.lease = lease;
+            this.after = after;
         }
 
         /** Returns how the turn ends, or null if this page is no reason for that. */
@@ -819,14 +835,31 @@ final class FeedPoller {
 
         private void advance(FeedTx tx, FeedStep<E> step, boolean healthy) throws SQLException {
             boolean allowed = skipped.isEmpty() || store.takeSkips(tx.connection(), row, skipped);
-            FeedRow moved = allowed
-                ? store.advance(tx.opened(), row, leased().id(), step, ingested, rejected.size(), healthy, tx.durable()) : null;
-            if (moved == null) {
-                throw new FeedChangedException("Changed while it was read: " + name());
+            TurnEnd.Release end = healthy && !holdsAfterCommit(tx, step) ? after.apply(step.more() && !step.completed()) : null;
+            if (end != null) {
+                leased().ending(end); // before the lease is gone, or renewing it would find that and interrupt the commit
             }
-            tx.commit();
-            row = moved;
-            committed = tx;
+            try {
+                FeedStore.Moved moved = allowed ? store.advance(tx.opened(), row, leased().id(), step, ingested, rejected.size(),
+                    healthy, tx.durable(), end != null ? end.delay() : null) : null;
+                if (moved == null) {
+                    throw new FeedChangedException("Changed while it was read: " + name());
+                }
+                tx.commit();
+                row = moved.row();
+                due = moved.due();
+                givenBack = end;
+                committed = tx;
+            } finally {
+                if (end != null && givenBack == null) {
+                    leased().goesOn();
+                }
+            }
+        }
+
+        /** Whether something is left to do after the commit, before the next page may be read, by any node. */
+        private boolean holdsAfterCommit(FeedTx tx, FeedStep<E> step) {
+            return feed.acknowledged() || step.runEnded() || tx.hasCallbacks() || laneCommitted.stream().anyMatch(FeedTx::hasCallbacks);
         }
 
         private Lease leased() {
