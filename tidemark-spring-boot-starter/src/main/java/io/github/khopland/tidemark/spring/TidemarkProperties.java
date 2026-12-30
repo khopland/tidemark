@@ -85,6 +85,7 @@ public record TidemarkProperties(
      *
      * @param pageSize               how many entries are handled in one transaction
      * @param pollInterval           how long a partition with nothing new waits before it is read again
+     * @param maxPollInterval        the longest that becomes for a partition that has had nothing new for long
      * @param concurrency            how many partitions each node reads at a time
      * @param poisonPolicy           what happens to an entry whose handler fails
      * @param startPaused            whether the feed is paused when it is new
@@ -101,6 +102,7 @@ public record TidemarkProperties(
     public record Options(
         @Nullable Integer pageSize,
         @Nullable Duration pollInterval,
+        @Nullable Duration maxPollInterval,
         @Nullable Integer concurrency,
         @Nullable PoisonPolicy poisonPolicy,
         @Nullable Boolean startPaused,
@@ -118,6 +120,7 @@ public record TidemarkProperties(
         void applyTo(FeedOptions.Builder options) {
             set(pageSize, options::pageSize);
             set(pollInterval, options::pollInterval);
+            set(maxPollInterval, options::maxPollInterval);
             set(concurrency, options::concurrency);
             set(poisonPolicy, options::poisonPolicy);
             set(startPaused, options::startPaused);

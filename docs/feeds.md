@@ -46,7 +46,7 @@ of your own, set `migrateSchema(false)` and run what `FeedSchema.scripts(schema)
 | `shadowOf`, `dryRunRollback` | Shadow another Tidemark feed or an external legacy feed name, record diffs automatically, and optionally roll back application writes until `promoteShadow(...)` flips the persisted `shadow_promoted` flag |
 | `keyBy`, `parallelLanes`, `commitLanes`, `onKeyError`, `mapAsync` | Parallel per-key enrichment outside the DB transaction, parallel key-sharded commit lanes, and `KeyErrorPolicy.PARK_KEY` |
 | `stopOnError`, `classifyErrors` | Classify transient vs poison errors, or auto-pause the failing partition on fatal errors |
-| `options(...)` | `pageSize` (500), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryBackoff` (1 s, doubling up to 5 min) |
+| `options(...)` | `pageSize` (500), `pollInterval` (5 s), `maxPollInterval` (as `pollInterval`), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryBackoff` (1 s, doubling up to 5 min) |
 
 A page is one transaction, and a partition
 reads on, page after page, until it has caught up. Larger pages are faster, but set a smaller `pageSize` if the handler is
@@ -287,6 +287,7 @@ Postgres is usually what costs most. What drives it, and what you can do about i
 | Cost | What to do |
 |---|---|
 | Each poll takes a partition and gives it back | Raise `pollInterval` where nobody waits for the entries. Partitions that are due at about the same time share the statements |
+| Partitions that seldom have something new are read as often as the others | Set `maxPollInterval`. A partition then waits for a tenth of the time since its last entry, up to that. What comes after a quiet time can be that much late, unless `pollNow` or a wake-up tells of it |
 | A page is a transaction that is flushed to disk | Raise `pageSize` or `pollInterval` for fewer and larger pages |
 | `afterCommit` and `afterCompletion` make the node give the partition back in a transaction of its own | Leave them out where nothing has to come after the commit. The last page then gives the partition back itself |
 | Handlers that write an entry at a time | Use `forEachPage` or `onPage` with `ctx.batchUpdate(...)`, or `ctx.copyIn(...)` for many rows |

@@ -86,10 +86,20 @@ final class FeedPoller {
      */
     record Turn(FeedRow row, TurnEnd end, boolean givenBack, @Nullable Duration due) {}
 
+    /** How a turn ends after a page, or null if it goes on. */
+    @FunctionalInterface
+    private interface After {
+        /**
+         * @param more  whether there is more to read
+         * @param quiet for how long nothing was handled
+         */
+        TurnEnd.@Nullable Release page(boolean more, Duration quiet);
+    }
+
     /** Reads a partition or replay until nothing is left, or for as long as a turn may take. */
     <E> Turn read(Feed<E> feed, Lease lease, Duration limit) {
         long start = System.nanoTime();
-        Function<Boolean, TurnEnd.@Nullable Release> after = more -> !more ? new TurnEnd.Release(feed.options().pollInterval(), true)
+        After after = (more, quiet) -> !more ? new TurnEnd.Release(feed.options().pollAfter(quiet), true)
             : !running.getAsBoolean() || !lease.valid() || System.nanoTime() - start >= limit.toNanos()
                 ? new TurnEnd.Release(Duration.ZERO, true) : null;
         FeedRow row = lease.row();
@@ -111,7 +121,7 @@ final class FeedPoller {
                     return new Turn(row, page.givenBack, true, page.due);
                 }
                 if (end == null) {
-                    end = after.apply(page.more);
+                    end = after.page(page.more, row.quiet());
                 }
                 if (end != null) {
                     return new Turn(row, end, false, null);
@@ -136,7 +146,7 @@ final class FeedPoller {
     /** Runs entries that no source gave through the feed, without moving it. */
     <E> int inject(Feed<E> feed, String partition, List<E> entries) throws Exception {
         FeedRow row = active(feed, partition);
-        Page<E, ?> page = new Page<>(feed, row, null, _ -> null);
+        Page<E, ?> page = new Page<>(feed, row, null, (_, _) -> null);
         try (FeedTx tx = new FeedTx(dataSource, true);
              var _ = MDC.putCloseable("feed", feed.name());
              var _ = MDC.putCloseable("feed.partition", partition)) {
@@ -156,7 +166,7 @@ final class FeedPoller {
         DeadLetter letter = dead.letter();
         String partition = letter.partition();
         FeedRow row = active(feed, partition);
-        Page<E, ?> page = new Page<>(feed, row, null, _ -> null);
+        Page<E, ?> page = new Page<>(feed, row, null, (_, _) -> null);
         try (var _ = MDC.putCloseable("feed", feed.name()); var _ = MDC.putCloseable("feed.partition", partition)) {
             E entry = feed.find(partition, dead.before(), Objects.requireNonNull(letter.cursor(), "cursor"));
             try (FeedTx tx = new FeedTx(dataSource, true)) {
@@ -182,7 +192,7 @@ final class FeedPoller {
 
         private final Feed<E> feed;
         private final @Nullable Lease lease;
-        private final Function<Boolean, TurnEnd.@Nullable Release> after;
+        private final After after;
         private FeedRow row;
         private @Nullable FeedTx committed;
         private boolean more;
@@ -205,11 +215,8 @@ final class FeedPoller {
 
         private final List<FeedTx> laneCommitted = new ArrayList<>();
 
-        /**
-         * @param lease null for entries that don't move the feed
-         * @param after how the turn ends after a page, given whether there is more to read, or null if it goes on
-         */
-        Page(Feed<E> feed, FeedRow row, @Nullable Lease lease, Function<Boolean, TurnEnd.@Nullable Release> after) {
+        /** @param lease null for entries that don't move the feed */
+        Page(Feed<E> feed, FeedRow row, @Nullable Lease lease, After after) {
             this.feed = feed;
             this.row = row;
             this.lease = lease;
@@ -835,7 +842,7 @@ final class FeedPoller {
 
         private void advance(FeedTx tx, FeedStep<E> step, boolean healthy) throws SQLException {
             boolean allowed = skipped.isEmpty() || store.takeSkips(tx.connection(), row, skipped);
-            TurnEnd.Release end = healthy && !holdsAfterCommit(tx, step) ? after.apply(step.more() && !step.completed()) : null;
+            TurnEnd.Release end = healthy && !holdsAfterCommit(tx, step) ? after.page(step.more() && !step.completed(), ingested > 0 ? Duration.ZERO : row.quiet()) : null;
             if (end != null) {
                 leased().ending(end); // before the lease is gone, or renewing it would find that and interrupt the commit
             }

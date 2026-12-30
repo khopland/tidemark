@@ -197,6 +197,27 @@ final class TakeAndGiveBackTest {
         assertThat(count("feed_name = 'f3' AND partition_name = '0' AND next_poll_at = 'infinity'")).isZero();
     }
 
+    @Test
+    void aPartitionIsReadLessOftenTheLongerItIsQuiet() throws Exception {
+        MemoryFeed<String> source = MemoryFeed.of();
+        Feeds node = tester.node(builder -> builder.spec(FeedSpec.named("quiet").from(source)
+            .options(o -> o.pollInterval(Duration.ofSeconds(5)).maxPollInterval(Duration.ofMinutes(1))).forEach((_, _) -> {})));
+        source.append("first");
+        tester.read(node);
+        assertThat(secondsToNextPoll()).as("just had an entry").isEqualTo(5);
+
+        tester.advanceClock(Duration.ofSeconds(200)).read(node);
+        assertThat(secondsToNextPoll()).as("a tenth of the time it was quiet").isBetween(20, 21);
+        tester.advanceClock(Duration.ofHours(1)).read(node);
+        assertThat(secondsToNextPoll()).as("at most").isEqualTo(60);
+
+        source.append("second");
+        node.pollNow();
+        tester.read(node);
+        assertThat(count("items_ingested = 2")).isEqualTo(1);
+        assertThat(secondsToNextPoll()).as("as often as before").isEqualTo(5);
+    }
+
     /** The first feed always has something due soon, so the node hardly ever waits as long as it may. */
     @Test
     void aNodeWithManyFeedsNoticesWhatAnotherNodeAsksFor() throws Exception {
@@ -218,6 +239,15 @@ final class TakeAndGiveBackTest {
         other.feed("feed42").pollNow();
 
         assertThat(handled.poll(SOON_SECONDS, TimeUnit.SECONDS)).isEqualTo("feed42 entry");
+    }
+
+    private int secondsToNextPoll() throws SQLException {
+        try (Connection conn = tester.dataSource().getConnection(); Statement statement = conn.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT round(extract(epoch FROM next_poll_at - last_polled_at)) FROM tidemark.feed"
+                 + " WHERE partition_name <> ''")) {
+            rs.next();
+            return rs.getInt(1);
+        }
     }
 
     /** A node that listens already, and so doesn't look by itself for long. */

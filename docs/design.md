@@ -56,6 +56,10 @@ read, or after a backoff if it failed. It keeps an earlier `next_poll_at` that s
 to a poll that was too early to see what it was for. The statement tells when the partition is due, so the node knows without
 asking again.
 
+With `maxPollInterval`, a partition that found nothing waits for a tenth of the time since its last entry was handled, but at
+least `pollInterval` and at most that. It is worked out from `last_moved_at`, so every node comes to the same, and there is
+nothing to keep or to reset.
+
 Turns that end while another is being given back share the next statement. A turn that found nothing also waits up to 20 ms for
 others to end, or a twentieth of its poll interval if that is less, so that sources that answer one after the other share one too.
 It doesn't wait if its feed has no room for more, or if the node stops. The statement skips rows that are locked, since waiting

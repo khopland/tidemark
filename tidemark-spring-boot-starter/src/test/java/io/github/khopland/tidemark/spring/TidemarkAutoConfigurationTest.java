@@ -147,7 +147,8 @@ final class TidemarkAutoConfigurationTest {
                 "tidemark.auto-start=false", "tidemark.schema=other",
                 "tidemark.defaults.dedup-scope=run", "tidemark.defaults.health-on-error=degraded", "tidemark.defaults.max-retry-backoff=8m",
                 "tidemark.feeds.numbers.health-on-error=ignore", "tidemark.feeds.numbers.retry-backoff=3s",
-                "tidemark.feeds.numbers.concurrency=2", "tidemark.feeds.numbers.poll-interval=1m")
+                "tidemark.feeds.numbers.concurrency=2", "tidemark.feeds.numbers.poll-interval=1m",
+                "tidemark.defaults.max-poll-interval=10m")
             .run(ctx -> {
                 Feeds feeds = ctx.getBean(Feeds.class);
                 assertThat(feeds.isRunning()).isFalse();
@@ -159,6 +160,7 @@ final class TidemarkAutoConfigurationTest {
                 assertThat(options.retryBackoff()).isEqualTo(Duration.ofSeconds(3));
                 assertThat(options.maxRetryBackoff()).isEqualTo(Duration.ofMinutes(8));
                 assertThat(options.pollInterval()).isEqualTo(Duration.ofMinutes(1));
+                assertThat(options.maxPollInterval()).isEqualTo(Duration.ofMinutes(10));
                 assertThat(options.concurrency()).isEqualTo(9);
                 assertThat(ctx.getBean(FeedsHealthIndicator.class).health().getStatus()).isEqualTo(Status.UNKNOWN);
             });
