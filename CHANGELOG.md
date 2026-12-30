@@ -7,6 +7,7 @@
 - **`clusterRateLimit` doesn't wait for the disk:** Each page took a permit in a transaction that was flushed.
 - **The last page of a turn gives the partition back:** It does so in its own transaction, which saves a transaction and an update for each poll that finds something. Not with `afterCommit`, `afterCompletion` or a queue, where something comes after the commit.
 - **Taking partitions is cheaper with many feeds:** Only the feeds that have something due are searched for it, and not each feed every time.
+- **Nodes with more than 50 feeds ask less of Postgres:** Most of the time they only ask about the feeds that they know have something due.
 - **The keeper asks once for all feeds:** Every node asked twice for each feed, every `keeperInterval`.
 - **`maxIdleWait` (`tidemark.max-idle-wait`):** How long a node sleeps at most when nothing is due, 1 second unless you set it.
 - **Lag can be read less often than the other gauges, or never:** `new FeedMetrics(feeds, interval, lagInterval)`, or `tidemark.metrics.lag-interval`. Partitions whose lag isn't known have no `tidemark.feed.lag` now, where it was `NaN`. `FeedAdmin.snapshot(...)` reads the status of feeds with or without their lag.

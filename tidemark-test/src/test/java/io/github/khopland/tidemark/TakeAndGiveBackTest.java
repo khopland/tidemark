@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -194,6 +195,29 @@ final class TakeAndGiveBackTest {
         keeper.createAll();
         assertThat(connections.get()).as("to read them, and to have the one read again that is back").isEqualTo(2);
         assertThat(count("feed_name = 'f3' AND partition_name = '0' AND next_poll_at = 'infinity'")).isZero();
+    }
+
+    /** The first feed always has something due soon, so the node hardly ever waits as long as it may. */
+    @Test
+    void aNodeWithManyFeedsNoticesWhatAnotherNodeAsksFor() throws Exception {
+        MemoryFeed<String> source = MemoryFeed.of();
+        BlockingQueue<String> handled = new LinkedBlockingQueue<>();
+        List<FeedSpec<String>> specs = new ArrayList<>();
+        specs.add(FeedSpec.named("busy").from(MemoryFeed.<String>of()).pollInterval(Duration.ofMillis(20)).forEach((_, _) -> {}));
+        for (int i = 0; i < 60; i++) {
+            specs.add(FeedSpec.named("feed" + i).from(source).pollInterval(Duration.ofHours(1)).forEach((entry, ctx) ->
+                handled.add(ctx.feed() + " " + entry.value())));
+        }
+        Feeds other = tester.node(builder -> builder.specs(specs)); // first, as a node that starts has every feed read
+        tester.node(builder -> builder.specs(specs).readInBackground(true));
+        while (count("next_poll_at > now() + interval '30 minutes'") < 60) {
+            Thread.sleep(5);
+        }
+
+        source.append("entry");
+        other.feed("feed42").pollNow();
+
+        assertThat(handled.poll(SOON_SECONDS, TimeUnit.SECONDS)).isEqualTo("feed42 entry");
     }
 
     /** A node that listens already, and so doesn't look by itself for long. */

@@ -39,10 +39,14 @@ Three columns on the row of a partition or replay decide who reads it:
 **Take.** Each node has one thread, the `Dispatcher`, that takes what is due, as many partitions of a feed as it has room for
 (`concurrency`). One statement does it for all feeds, with `FOR UPDATE SKIP LOCKED`. It first finds the feeds that have something
 due, and only looks for the rows of those. It sets `lease_id`, `leased_until` and a null `next_poll_at`, and gives back the rows.
-A second statement in the same round trip tells when something is due next. The node sleeps until then, but at most `maxIdleWait`
-(1 second), as other nodes don't tell it what they change. It sleeps for at least a twentieth of the shortest poll interval, or
-250 ms if that is less, so that partitions due at about the same time are taken together. A partition can so be read that much
-late. A wake-up, and room that a feed was waiting for, don't wait for that.
+A second statement in the same round trip tells when something of each feed is due next. The node sleeps until then, but at most
+`maxIdleWait` (1 second), as other nodes don't tell it what they change. It sleeps for at least a twentieth of the shortest poll
+interval, or 250 ms if that is less, so that partitions due at about the same time are taken together. A partition can so be read
+that much late. A wake-up, and room that a feed was waiting for, don't wait for that.
+
+A node with more than 50 feeds (`Looks`) mostly asks only about those that it knows have something due, from the last time and
+from the turns that ended since. It asks about all of them at least every fifth time, and every `maxIdleWait`, to see what other
+nodes changed. With fewer feeds that costs about the same as to ask about some, so it always asks about all.
 
 **Read.** Each partition taken gets a virtual thread that reads page after page until there is nothing left, or for a second.
 No connection is held while the source is read.
