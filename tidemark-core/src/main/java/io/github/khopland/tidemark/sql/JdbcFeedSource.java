@@ -37,8 +37,8 @@ import org.slf4j.LoggerFactory;
  * column. A value taken before it can still be skipped: one that the application asks a sequence for first, as Hibernate does with
  * {@code GenerationType.SEQUENCE}, or one from a sequence with a {@code CACHE} above 1. It also needs the table itself on the
  * primary, not a view, a foreign table or a standby. If the values are known to commit in order, because there is a single writer
- * or writers that hold a lock, {@link #commitOrdered()} reads without looking for writers. For a transactional outbox, a
- * {@link io.github.khopland.tidemark.PublishedFeed} has none of these limits.
+ * or writers that hold a lock, {@link #commitOrdered()} reads without looking for writers. For a transactional outbox,
+ * {@code tidemark-publish} has none of these limits.
  *
  * <p>A row is read once, when the cursor passes it. What is changed in it afterwards isn't seen.
  *

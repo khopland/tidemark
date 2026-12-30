@@ -10,34 +10,35 @@
 ```
 
 ```java
-@Component
-class ReleasesFeed implements FeedHandler<FeedItem> {
+@Configuration
+class ReleasesConfiguration {
 
-    @Override
-    public FeedSource source() {
-        return WebFeedSource.of("https://example.com/releases.atom"); // tidemark-web
-    }
-
-    @Override
-    public void onEntry(FeedItem release, FeedContext ctx) {
-        ctx.get(JdbcClient.class)
-            .sql("INSERT INTO releases (id, title) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title")
-            .params(release.id(), release.title())
-            .update(); // commits together with the position
+    @Bean
+    FeedSpec<FeedItem> releasesFeed() {
+        return FeedSpec.named("releases")
+            .from(WebFeedSource.of("https://example.com/releases.atom")) // tidemark-web
+            .forEach((entry, ctx) -> ctx.get(JdbcClient.class)
+                .sql("INSERT INTO releases (id, title) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title")
+                .params(entry.value().id(), entry.value().title())
+                .update()); // commits together with the position
     }
 }
 ```
 
-That is all. The feeds start after your other beans, and stop before them. The first start creates the tables, in a schema of
-their own. Inject `Feeds` to [operate them](feeds.md#operating-feeds).
+That is all. The feeds start after your other beans, and stop before them. The first start creates the four core tables in a
+schema of their own (no publishing tables unless you add `tidemark-publish`). Inject `Feeds` to
+[operate them](feeds.md#operating-feeds).
 
 **Write on the connection of the page.** `ctx.get(JdbcClient.class)` and `ctx.get(JdbcTemplate.class)` do, and so does
-`ctx.connection()`. An injected `JdbcClient`, a repository or a `@Transactional` method has a transaction of its own: what it
-writes stays if the page fails, and is written again when the page is read again.
+`ctx.connection()`. To let existing Spring services using injected `JdbcClient`, `JdbcTemplate`, or Spring Data JDBC
+repositories join the page's transaction automatically, inject the auto-configured `TidemarkCommitTransaction` bean and wrap
+the call in `tidemarkCommitTransaction.run(ctx, () -> myService.handle(entry.value()))`. JPA/Hibernate repositories cannot
+join this JDBC-only connection, and `TidemarkCommitTransaction` fails fast if a JPA `EntityManagerHolder` is bound.
 
 ## Publishing
 
-Declare the feed, and say where it goes. Then inject it where you append:
+Add `tidemark-publish` to enable publishing (`TidemarkPublishAutoConfiguration` activates automatically only when
+`tidemark-publish` is on the classpath). Declare the feed and say where it goes, then inject it where you append:
 
 ```java
 public interface OrderEvents extends PublishedFeed<OrderEvent> {}
@@ -63,19 +64,26 @@ class OrderService {
 - The event commits with the `@Transactional` method, whether that uses JDBC or JPA. Without a transaction it is stored at once.
 - After the commit, as in a `@TransactionalEventListener`, it is stored at once.
 - In a transaction on another database, `append` throws. `orderEvents.in(TransactionBinding.NONE)` stores the event at once.
-- In a `FeedHandler`, use `orderEvents.on(ctx.connection())`.
+- In a feed handler, use `orderEvents.on(ctx.connection())`.
 - Events are JSON, written by the application's `JsonMapper`. Declare an `EventCodecs` bean for something else.
+- Customize `PublishedFeeds.Builder` (for example `eventHeaders(...)`) with a `PublishedFeedsCustomizer` bean.
 
 What `serve(...)` describes is not reachable until you say so, as only you know who may read it:
 
 ```java
 @Bean
-RouterFunction<ServerResponse> feedRoutes(Feeds feeds) {
-    return PublishedFeedEndpoints.routes(feeds); // checks nothing: cover the paths in your security, or add a filter
+RouterFunction<ServerResponse> feedRoutes(PublishedFeeds publishedFeeds) {
+    return PublishedFeedEndpoints.routes(publishedFeeds); // checks nothing: cover the paths in your security, or add a filter
 }
 ```
 
 `PublishedFeedEndpoints.respond(...)` does the same for one document, from a controller. Both are for Spring MVC.
+
+## Studio
+
+Mount `TidemarkStudio` behind your Spring Security rules with `StudioEndpoints.routes(feeds, "/tidemark/studio")`. It
+automatically forwards the authenticated `Principal#getName()` (or pass a custom `Function<ServerRequest, String>` actor
+resolver for JWT claims) to `TidemarkStudio`, taking precedence over `?by=` so operator actions cannot be spoofed.
 
 ## Properties
 
@@ -111,11 +119,11 @@ tidemark:
 `max-consecutive-failures`, `health-on-error`, `health-grace-period`, `health-on-pause` and `pause-grace-period`. The start fails
 if there is no feed with the name.
 
-For the rest of `Feeds.Builder`, declare a `FeedsCustomizer`:
+For the rest of `Feeds.Builder`, declare a `FeedsCustomizer` (or `PublishedFeedsCustomizer` for `PublishedFeeds.Builder`):
 
 ```java
 @Bean
-FeedsCustomizer tenantOnEveryEvent() {
+PublishedFeedsCustomizer tenantOnEveryEvent() {
     return builder -> builder.eventHeaders(() -> Map.of("tenant", Tenant.current()));
 }
 ```

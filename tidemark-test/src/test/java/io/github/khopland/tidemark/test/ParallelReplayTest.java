@@ -11,11 +11,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Position;
-import io.github.khopland.tidemark.PublishedFeed;
 import io.github.khopland.tidemark.ReplayStatus;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.PartitionedSource;
 import io.github.khopland.tidemark.source.Splittable;
@@ -111,8 +112,10 @@ final class ParallelReplayTest {
     @Test
     void publishedTopicParallelReplayAndCapabilityPropagation() throws Exception {
         List<Long> replayed = new CopyOnWriteArrayList<>();
-        FeedSpec<FeedEvent<String>> consumer = FeedSpec.named("orders-consumer")
-            .fromPublished(OrderEvents.class)
+        PublishedFeeds published = PublishedFeeds.builder(tester.dataSource())
+            .publish(FeedPublication.of(OrderEvents.class))
+            .build();
+        FeedSpec<FeedEvent<String>> consumer = published.fromPublished("orders-consumer", OrderEvents.class)
             .concurrency(3)
             .forEach((entry, ctx) -> {
                 if (ctx.replayId() != null) {
@@ -122,8 +125,8 @@ final class ParallelReplayTest {
 
         try (var feeds = tester.node(b -> b
                 .spec(consumer)
-                .publish(FeedPublication.of(OrderEvents.class)))) {
-            OrderEvents pub = feeds.publisher(OrderEvents.class);
+                .extension(published))) {
+            OrderEvents pub = published.publisher(OrderEvents.class);
             for (int i = 1; i <= 15; i++) {
                 pub.append("k" + i, "order-" + i);
             }

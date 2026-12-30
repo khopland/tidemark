@@ -46,6 +46,11 @@
     <!-- Used if the application has them -->
     <dependency>
       <groupId>io.github.khopland.tidemark</groupId>
+      <artifactId>tidemark-publish</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.tidemark</groupId>
       <artifactId>tidemark-web</artifactId>
       <optional>true</optional>
     </dependency>

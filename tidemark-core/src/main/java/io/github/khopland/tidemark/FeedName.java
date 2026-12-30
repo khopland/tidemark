@@ -7,7 +7,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * The name under which the position of a feed (via {@link FeedSpec#of(Class)}), or the events of a {@link PublishedFeed},
+ * The name under which the position of a feed (via {@link FeedSpec#of(Class)}), or a published feed,
  * are kept. Without it, the name is made from the class name: {@code OrderEventsFeed} is {@code order-events}.
  */
 @Documented

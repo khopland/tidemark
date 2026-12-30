@@ -5,6 +5,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
 
@@ -36,23 +37,29 @@ import org.junit.jupiter.api.extension.ExtensionContext;
  */
 public final class FeedTester implements BeforeEachCallback, AfterEachCallback, AutoCloseable {
 
-    private final Consumer<Feeds.Builder> configuration;
+    private final BiConsumer<Feeds.Builder, DataSource> configuration;
     private final AtomicReference<Duration> offset = new AtomicReference<>(Duration.ZERO);
     private final Deque<Feeds> nodes = new ArrayDeque<>();
     private @Nullable TestDatabase database;
     private @Nullable Feeds feeds;
 
-    private FeedTester(Consumer<Feeds.Builder> configuration) {
+    private FeedTester(BiConsumer<Feeds.Builder, DataSource> configuration) {
         this.configuration = configuration;
     }
 
     /** Starts an empty {@link Feeds} instance before each test. */
     public static FeedTester of() {
-        return of(_ -> {});
+        return of((_, _) -> {});
     }
 
     /** Starts feeds before each test. */
     public static FeedTester of(Consumer<Feeds.Builder> configuration) {
+        Objects.requireNonNull(configuration, "configuration");
+        return new FeedTester((builder, _) -> configuration.accept(builder));
+    }
+
+    /** Starts feeds before each test, passing the test database {@link DataSource} for extensions. */
+    public static FeedTester of(BiConsumer<Feeds.Builder, DataSource> configuration) {
         return new FeedTester(Objects.requireNonNull(configuration, "configuration"));
     }
 
@@ -68,7 +75,8 @@ public final class FeedTester implements BeforeEachCallback, AfterEachCallback, 
     /** For use without {@code @RegisterExtension}. Close it after the test. */
     public FeedTester start() {
         database = TestDatabase.create();
-        feeds = node(configuration);
+        DataSource ds = database.dataSource();
+        feeds = node(builder -> configuration.accept(builder, ds));
         return this;
     }
 

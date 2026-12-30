@@ -3,7 +3,7 @@ package io.github.khopland.tidemark.spring;
 import java.util.List;
 
 import io.github.khopland.tidemark.FeedSpec;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeed;
 import io.github.khopland.tidemark.test.MemoryFeed;
 
 import org.junit.jupiter.api.Test;
@@ -65,8 +65,8 @@ class HandlerHintsTest {
 
     @Test
     void findsWhatFeedsReadAndPublish() {
-        assertThat(HandlerHints.entriesOf(ResolvableType.forClass(Events.class))).containsExactly(Event.class);
-        assertThat(HandlerHints.entriesOf(ResolvableType.forClassWithGenerics(FeedSpec.class, Event.class))).containsExactly(Event.class);
-        assertThat(HandlerHints.entriesOf(ResolvableType.forClass(String.class))).isEmpty();
+        assertThat(HandlerHints.entriesOf(ResolvableType.forClass(Events.class), PublishedFeed.class)).containsExactly(Event.class);
+        assertThat(HandlerHints.entriesOf(ResolvableType.forClassWithGenerics(FeedSpec.class, Event.class), FeedSpec.class)).containsExactly(Event.class);
+        assertThat(HandlerHints.entriesOf(ResolvableType.forClass(String.class), FeedSpec.class)).isEmpty();
     }
 }

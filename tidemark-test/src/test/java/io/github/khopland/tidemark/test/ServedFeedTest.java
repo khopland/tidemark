@@ -11,10 +11,11 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 
-import io.github.khopland.tidemark.FeedPublication;
-import io.github.khopland.tidemark.FeedResponse;
 import io.github.khopland.tidemark.FeedSink;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.FeedResponse;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.web.AtomFormat;
 import io.github.khopland.tidemark.web.FeedItem;
@@ -42,22 +43,25 @@ final class ServedFeedTest {
     private final FeedSink<String> sink = events -> events.forEach(e -> sunk.add(e.value()));
 
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(feeds -> feeds
-        .publish(FeedPublication.of(Releases.class)
-            .to("list", sink)
-            .serve("/releases.atom", AtomFormat.of("Releases & more", (event, item) -> item
-                .title(event.value())
-                .link("https://example.com/r?a=1&b=" + event.position())
-                .summary("summary of " + event.value())))
-            .serve("/releases.json", JsonFeedFormat.of("Releases", (event, item) -> item
-                .title(event.value())
-                .content("<b>" + event.value() + "</b>")))
-            .serve("/bare.atom", AtomFormat.of("Bare", (_, item) -> item))
-            .serve("/html.atom", AtomFormat.<String>of("Html", (event, item) -> item.content("<b>" + event.value() + "</b>"))
-                .withHtmlContent().withAuthor("Ann").withId("tag:example.com,2026:releases"))
-            .serve("/releases", SequenceJsonFormat.of())
-            .eventsPerDocument(3))
+    final FeedTester tester = FeedTester.of((feeds, ds) -> feeds
+        .extension(PublishedFeeds.builder(ds)
+            .publish(FeedPublication.of(Releases.class)
+                .to("list", sink)
+                .serve("/releases.atom", AtomFormat.of("Releases & more", (event, item) -> item
+                    .title(event.value())
+                    .link("https://example.com/r?a=1&b=" + event.position())
+                    .summary("summary of " + event.value())))
+                .serve("/releases.json", JsonFeedFormat.of("Releases", (event, item) -> item
+                    .title(event.value())
+                    .content("<b>" + event.value() + "</b>")))
+                .serve("/bare.atom", AtomFormat.of("Bare", (_, item) -> item))
+                .serve("/html.atom", AtomFormat.<String>of("Html", (event, item) -> item.content("<b>" + event.value() + "</b>"))
+                    .withHtmlContent().withAuthor("Ann").withId("tag:example.com,2026:releases"))
+                .serve("/releases", SequenceJsonFormat.of())
+                .eventsPerDocument(3))
+            .build())
         .overrideFeedOptions("releases-to-list", o -> o.pollInterval(Duration.ofHours(1))));
+    private PublishedFeeds published;
     private Releases releases;
 
     private HttpServer server;
@@ -65,12 +69,13 @@ final class ServedFeedTest {
 
     @BeforeEach
     void serve() throws Exception {
-        releases = tester.feeds().publisher(Releases.class);
+        published = tester.feeds().extension(PublishedFeeds.class).orElseThrow();
+        releases = published.publisher(Releases.class);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         base = "http://127.0.0.1:" + server.getAddress().getPort();
         server.createContext("/", exchange -> {
             URI address = URI.create(base + exchange.getRequestURI());
-            FeedResponse response = tester.feeds().serve(
+            FeedResponse response = published.serve(
                 address.getPath(), address, exchange.getRequestHeaders().getFirst("If-None-Match")).orElseThrow();
             exchange.getResponseHeaders().set("ETag", response.etag());
             exchange.getResponseHeaders().set("Content-Type", response.contentType());

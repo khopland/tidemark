@@ -29,18 +29,23 @@ final class FeedKeeper {
     private final Duration interval;
     private final BooleanSupplier running;
     private final FeedStore store;
-    private final FeedLogs logs;
+    private final List<FeedExtension> extensions;
+    private final FeedExtension.Host host;
     /** Where going through the deduplication keys of a feed stopped, unless it got through all of them. */
     private final Map<String, Stop> stops = new HashMap<>();
     private final CountDownLatch seeded = new CountDownLatch(1);
     private final Thread thread = Thread.ofVirtual().name("tidemark-keeper").unstarted(this::run);
 
-    FeedKeeper(Collection<Feed<?>> feeds, Duration interval, BooleanSupplier running, FeedStore store, FeedLogs logs) {
+    FeedKeeper(
+        Collection<Feed<?>> feeds, Duration interval, BooleanSupplier running, FeedStore store,
+        List<FeedExtension> extensions, FeedExtension.Host host
+    ) {
         this.feeds = feeds;
         this.interval = interval;
         this.running = running;
         this.store = store;
-        this.logs = logs;
+        this.extensions = extensions;
+        this.host = host;
     }
 
     /** Returns once every partition that was found has a row, unless that takes too long. */
@@ -56,6 +61,9 @@ final class FeedKeeper {
     }
 
     void stop() {
+        if (thread.getState() == Thread.State.NEW) {
+            return;
+        }
         thread.interrupt();
         try {
             thread.join(Duration.ofSeconds(5));
@@ -78,7 +86,9 @@ final class FeedKeeper {
                 return; // stopped
             }
             attempt("start reading some partitions", this::createAll);
-            attempt("delete old events of published feeds", logs::deleteOldEvents);
+            for (FeedExtension extension : extensions) {
+                attempt("run extension housekeeping", () -> extension.onKeep(host));
+            }
             attempt("delete old deduplication keys, replays and dead letters", () -> {
                 store.pruneReplays();
                 store.pruneDeadLetters();

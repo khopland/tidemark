@@ -6,8 +6,9 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-import io.github.khopland.tidemark.FeedPublication;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -23,13 +24,15 @@ final class SinkWakeTest {
 
     private final BlockingQueue<String> sent = new LinkedBlockingQueue<>();
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(feeds -> feeds.readInBackground(true)
+    final FeedTester tester = FeedTester.of((feeds, ds) -> feeds.readInBackground(true)
         .defaultFeedOptions(o -> o.pollInterval(Duration.ofHours(1)))
-        .publish(FeedPublication.of(Signals.class).to("queue", events -> events.forEach(event -> sent.add(event.value())))));
+        .extension(PublishedFeeds.builder(ds)
+            .publish(FeedPublication.of(Signals.class).to("queue", events -> events.forEach(event -> sent.add(event.value()))))
+            .build()));
 
     @Test
     void everyAppendWakesTheSinks() throws Exception {
-        Signals signals = tester.feeds().publisher(Signals.class);
+        Signals signals = tester.feeds().extension(PublishedFeeds.class).orElseThrow().publisher(Signals.class);
         for (int i = 0; i < 20; i++) {
             signals.append(null, "alone " + i);
             assertThat(sent.poll(20, TimeUnit.SECONDS)).isEqualTo("alone " + i);

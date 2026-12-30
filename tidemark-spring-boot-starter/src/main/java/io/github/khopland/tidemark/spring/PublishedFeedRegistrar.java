@@ -1,7 +1,7 @@
 package io.github.khopland.tidemark.spring;
 
-import io.github.khopland.tidemark.Feeds;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.aot.generate.GenerationContext;
@@ -73,7 +73,7 @@ final class PublishedFeedRegistrar implements ImportBeanDefinitionRegistrar {
         // Without this, Spring creates the bean, and Feeds with its metrics, as soon as it looks for beans of any type
         definition.setAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE, feed);
         definition.getConstructorArgumentValues().addIndexedArgumentValue(0, feed);
-        definition.getConstructorArgumentValues().addIndexedArgumentValue(1, new RuntimeBeanReference(Feeds.class));
+        definition.getConstructorArgumentValues().addIndexedArgumentValue(1, new RuntimeBeanReference(PublishedFeeds.class));
         definition.setLazyInit(true); // a feed that nothing here appends to needs no FeedPublication
         definition.setFallback(true);
         return definition;
@@ -82,16 +82,16 @@ final class PublishedFeedRegistrar implements ImportBeanDefinitionRegistrar {
     static final class PublisherFactory<F extends PublishedFeed<?>> implements FactoryBean<F> {
 
         private final Class<F> feed;
-        private final Feeds feeds;
+        private final PublishedFeeds publishedFeeds;
 
-        PublisherFactory(Class<F> feed, Feeds feeds) {
+        PublisherFactory(Class<F> feed, PublishedFeeds publishedFeeds) {
             this.feed = feed;
-            this.feeds = feeds;
+            this.publishedFeeds = publishedFeeds;
         }
 
         @Override
         public F getObject() {
-            return feeds.publisher(feed);
+            return publishedFeeds.publisher(feed);
         }
 
         @Override
@@ -111,7 +111,7 @@ final class PublishedFeedRegistrar implements ImportBeanDefinitionRegistrar {
             Class<?> feed = bean.getBeanType().resolveGeneric(0);
             return feed == null ? null : (GenerationContext context, BeanRegistrationCode _) -> {
                 context.getRuntimeHints().proxies().registerJdkProxy(feed);
-                HandlerHints.register(context.getRuntimeHints(), HandlerHints.entriesOf(ResolvableType.forClass(feed)));
+                HandlerHints.register(context.getRuntimeHints(), HandlerHints.entriesOf(ResolvableType.forClass(feed), PublishedFeed.class));
             };
         }
     }

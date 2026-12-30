@@ -185,12 +185,17 @@ final class Http {
         }
     }
 
-    /** Gets a page of up to {@code max} entries as JSON, or of half as many, and so on, while the answer is too large. */
+    /** Gets a page of up to {@code max} entries, or of half as many, and so on, while the answer is too large. */
     <T> T page(IntFunction<URI> addresses, int max, Reader<T> reader) throws Exception {
+        return page(addresses, max, "application/json", reader);
+    }
+
+    /** Gets a page of up to {@code max} entries with a custom {@code Accept} header, halving size while too large. */
+    <T> T page(IntFunction<URI> addresses, int max, String accept, Reader<T> reader) throws Exception {
         for (int size = max; ; size /= 2) {
             URI address = addresses.apply(size);
             try {
-                return reader.read(get(address, Map.of("Accept", "application/json")));
+                return reader.read(get(address, Map.of("Accept", accept)));
             } catch (TooLargeException e) {
                 if (size <= 1 || addresses.apply(size / 2).equals(address)) {
                     throw e;
@@ -200,8 +205,13 @@ final class Http {
     }
 
     /** A document of the feed at {@code source}, asked for again only if it has changed. */
-    @SuppressWarnings("unchecked")
     <T> T document(URI source, URI address, String accept, Parser<T> parser) throws Exception {
+        return java.util.Objects.requireNonNull(documentOrNull(source, address, accept, false, parser));
+    }
+
+    /** Like {@link #document}, returning {@code null} on HTTP 404 when {@code notFoundAsEmpty} is true. */
+    @SuppressWarnings("unchecked")
+    <T> @Nullable T documentOrNull(URI source, URI address, String accept, boolean notFoundAsEmpty, Parser<T> parser) throws Exception {
         Cached cached = documents.get(address);
         Map<String, String> sent = new LinkedHashMap<>(Map.of("Accept", accept));
         if (cached != null && cached.etag() != null) {
@@ -214,6 +224,10 @@ final class Http {
         if (cached != null && answer.status() == 304) {
             answer.body().close();
             return (T) cached.document();
+        }
+        if (notFoundAsEmpty && answer.status() == 404) {
+            answer.body().close();
+            return null;
         }
         T document = parser.parse(body(answer, maxSize, 200, 203), answer.uri());
         Cached latest = new Cached(answer.header("ETag"), answer.header("Last-Modified"), document);

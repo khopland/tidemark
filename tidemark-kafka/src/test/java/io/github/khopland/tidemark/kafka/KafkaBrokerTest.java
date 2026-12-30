@@ -8,9 +8,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedSpec;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.test.FeedTester;
 
@@ -113,16 +114,20 @@ final class KafkaBrokerTest {
     void carriesAPublishedFeedToAFeedThatReadsIt() throws Exception {
         String topic = Broker.topic(3);
         List<ConsumerRecord<String, String>> read = new CopyOnWriteArrayList<>();
-        try (FeedTester tester = FeedTester.of(builder -> builder
-            .spec(FeedSpec.named("orders").from(KafkaSource.strings(topic, Broker.servers()))
-                .forEach((entry, _) -> read.add(entry.value())))
-            .publish(FeedPublication.of(OrderEvents.class).to("kafka", KafkaSink.topic(topic, Broker.servers())))).start()) {
-            OrderEvents events = tester.feeds().publisher(OrderEvents.class);
+        try (FeedTester tester = FeedTester.of().start()) {
+            PublishedFeeds published = PublishedFeeds.builder(tester.dataSource())
+                .publish(FeedPublication.of(OrderEvents.class).to("kafka", KafkaSink.topic(topic, Broker.servers())))
+                .build();
+            var node = tester.node(builder -> builder
+                .extension(published)
+                .spec(FeedSpec.named("orders").from(KafkaSource.strings(topic, Broker.servers()))
+                    .forEach((entry, _) -> read.add(entry.value()))));
+            OrderEvents events = published.publisher(OrderEvents.class);
             for (int i = 0; i < 20; i++) {
                 events.withHeaders(Map.of("type", "created")).append("order-" + i % 4, "event " + i);
             }
-            tester.read("order-events-to-kafka");
-            tester.read("orders");
+            node.readDue("order-events-to-kafka");
+            node.readDue("orders");
         }
         assertThat(read).hasSize(20).allSatisfy(record -> {
             assertThat(header(record, "type")).isEqualTo("created");

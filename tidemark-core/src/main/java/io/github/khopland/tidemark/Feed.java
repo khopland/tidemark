@@ -56,7 +56,7 @@ public final class Feed<E> {
 
     private final String name;
     private final FeedSpec<E> spec;
-    private final @Nullable RelayHandler<?> relay;
+    private final boolean relay;
     private final FeedSource source;
     private final FeedOptions options;
     private final FeedDirection direction;
@@ -71,7 +71,7 @@ public final class Feed<E> {
     record Unlisted(Duration lasted, String error) {}
 
     @SuppressWarnings("unchecked")
-    Feed(String name, FeedSpec<E> spec, FeedOptions options, @Nullable RelayHandler<?> relay) {
+    Feed(String name, FeedSpec<E> spec, FeedOptions options, boolean relay) {
         this.name = name;
         this.spec = spec;
         this.relay = relay;
@@ -87,6 +87,8 @@ public final class Feed<E> {
         check(direction == FeedDirection.FORWARD || !acknowledged(), "reads an AckSource and only supports FeedDirection.FORWARD");
         check(!direction.startsBackward() || source.supports(ReverseCursorSource.class),
             "requires a ReverseCursorSource for direction " + direction);
+        check(spec.startAt() != StartAt.LATEST || acknowledged() || source.supports(SeeksToLatest.class),
+            "uses StartAt.LATEST without SeeksToLatest");
         check(options.poisonPolicy() != PoisonPolicy.DEAD_LETTER || !isRelay(), "is a sink relay, which can't dead-letter an entry");
         check(spec.stopWhenFn() == null || !acknowledged(), "reads an AckSource and does not support stopWhen");
         check(spec.commitLanes() <= 1 || spec.keyFn() != null, "uses commitLanes > 1 without keyBy(...)");
@@ -94,7 +96,7 @@ public final class Feed<E> {
             "uses KeyErrorPolicy.PARK_KEY without keyBy(...)");
         check(spec.keyErrorPolicy() != KeyErrorPolicy.PARK_KEY || !acknowledged(),
             "reads an AckSource and does not support KeyErrorPolicy.PARK_KEY");
-        check(spec.hasHandler(), "must configure onEntry(...), forEach(...), onPage(...), forEachPage(...), to(...), publishTo(...), or route(...)");
+        check(spec.hasHandler(), "must configure onEntry(...), forEach(...), onPage(...), forEachPage(...), to(...), or route(...)");
     }
 
     private void check(boolean ok, String problem) {
@@ -378,18 +380,13 @@ public final class Feed<E> {
         spec.onResetFn().accept(partition);
     }
 
-    /** True for the feed of a {@link FeedSink}, which relays published events. */
-    boolean isRelay() {
-        return relay != null;
+    FeedSpec.@Nullable ResetHandler onResetTx() {
+        return spec.onResetTxFn();
     }
 
-    /** Sends an external (non-transactional) relay's events before the commit transaction opens. */
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    void sendIfExternalRelay(List<Entry<E>> entries) throws Exception {
-        if (!entries.isEmpty() && relay != null && !relay.isTransactional()) {
-            List raw = entries.stream().map(Entry::value).toList();
-            relay.sendExternal(raw);
-        }
+    /** True for the feed of a {@link FeedSink}, which relays published events. */
+    boolean isRelay() {
+        return relay;
     }
 
     // -------------------------------------------------------------------------
@@ -522,13 +519,22 @@ public final class Feed<E> {
 
     /** Where a new or reset partition starts. */
     FeedStore.Start start(String partition) {
+        return start(partition, true);
+    }
+
+    /** Where a partition starts, optionally consulting {@link FeedSpec#initialPosition(Function)}. */
+    FeedStore.Start start(String partition, boolean useInitialPosition) {
         if (acknowledged()) {
             return new FeedStore.Start(name, partition, null, null, null, false, null, null);
         }
+        if (useInitialPosition && spec.initialPositionFn() != null) {
+            Position initial = spec.initialPositionFn().apply(partition);
+            if (initial != null) {
+                return from(partition, locate(partition, initial));
+            }
+        }
         boolean backward = direction.startsBackward();
-        boolean startLatest = backward
-            || (relay != null && relay.startAt() == StartAt.LATEST)
-            || (source instanceof PublishedTopicSource<?> topic && topic.startAt() == StartAt.LATEST);
+        boolean startLatest = backward || spec.startAt() == StartAt.LATEST;
         String at = locate(partition, startLatest ? Position.LATEST : Position.BEGINNING);
         return new FeedStore.Start(name, partition, at, null, backward ? at : null, false, null, null);
     }

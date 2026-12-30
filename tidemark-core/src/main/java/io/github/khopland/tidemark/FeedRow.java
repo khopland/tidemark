@@ -41,7 +41,8 @@ record FeedRow(
     @Nullable String pausedReason,
     @Nullable String pausedBy,
     boolean feedPaused,
-    int skips
+    int skips,
+    boolean shadowPromoted
 ) {
 
     static FeedRow of(ResultSet rs) throws SQLException {
@@ -52,7 +53,7 @@ record FeedRow(
             Db.instant(rs, "failing_since"), rs.getString("last_error"), Db.instant(rs, "last_polled_at"),
             Db.instant(rs, "last_moved_at"), Db.time(rs, "created_at"), Db.instant(rs, "paused_at"),
             rs.getString("paused_reason"), rs.getString("paused_by"), rs.getBoolean("feed_paused"),
-            rs.getInt("skips"));
+            rs.getInt("skips"), rs.getBoolean("shadow_promoted"));
     }
 
     boolean isReplay() {

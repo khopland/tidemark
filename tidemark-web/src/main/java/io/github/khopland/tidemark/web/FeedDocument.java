@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
@@ -19,11 +20,23 @@ import org.jspecify.annotations.Nullable;
  * @param undated the ids of those without a date, which got the feed's own instead
  * @param address where it was read
  * @param self    what it says its own address is
- * @param older   the document with older items, if there is one: anything the feed cares to write, so check it before
- *                fetching it, as {@link Http#link} does
+ * @param older   the document with older items, if there is one
  * @param newer   the document with newer items
+ * @param links   all resolved feed-level {@code <link rel="...">} targets keyed by {@code rel}
  */
-record FeedDocument(List<FeedItem> items, List<String> undated, URI address, URI self, @Nullable URI older, @Nullable URI newer) {
+record FeedDocument(
+    List<FeedItem> items,
+    List<String> undated,
+    URI address,
+    URI self,
+    @Nullable URI older,
+    @Nullable URI newer,
+    Map<String, URI> links
+) {
+
+    FeedDocument(List<FeedItem> items, List<String> undated, URI address, URI self, @Nullable URI older, @Nullable URI newer) {
+        this(items, undated, address, self, older, newer, Map.of());
+    }
 
     /** An Atom, RSS 1.0 or 2.0, or JSON Feed document, told apart by what it starts with. */
     static FeedDocument parse(byte[] body, URI address) throws Exception {
@@ -46,21 +59,31 @@ record FeedDocument(List<FeedItem> items, List<String> undated, URI address, URI
 
         void add(@Nullable String id, @Nullable Instant time, @Nullable Instant published, @Nullable String title,
                  @Nullable String href, @Nullable String summary, @Nullable String content, String raw) {
+            add(id, time, published, title, href, summary, content, raw, List.of());
+        }
+
+        void add(@Nullable String id, @Nullable Instant time, @Nullable Instant published, @Nullable String title,
+                 @Nullable String href, @Nullable String summary, @Nullable String content, String raw,
+                 List<FeedItem.Category> categories) {
             URI resolved = Http.resolve(address, href);
             String link = resolved != null ? resolved.toString() : href;
             String known = id != null ? id : link != null ? link : hash(title, summary, content);
             if (time == null) {
                 undated.add(known);
             }
-            items.add(new FeedItem(known, time != null ? time : fallback, published, title, link, summary, content, raw));
+            items.add(new FeedItem(known, time != null ? time : fallback, published, title, link, summary, content, raw, categories));
         }
 
         FeedDocument document(@Nullable URI self, @Nullable URI older, @Nullable URI newer) {
-            return new FeedDocument(List.copyOf(items), List.copyOf(undated), address, self != null ? self : address, older, newer);
+            return document(self, older, newer, Map.of());
+        }
+
+        FeedDocument document(@Nullable URI self, @Nullable URI older, @Nullable URI newer, Map<String, URI> links) {
+            return new FeedDocument(List.copyOf(items), List.copyOf(undated), address, self != null ? self : address,
+                older, newer, Map.copyOf(links));
         }
     }
 
-    /** An id for an item that has none: a hash of what it says. */
     private static String hash(@Nullable String... parts) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");

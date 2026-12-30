@@ -1,0 +1,6 @@
+{
+  "resources": [
+    {"glob": "io/github/khopland/tidemark/publish/sql/**"},
+    {"glob": "io/github/khopland/tidemark/publish/schema/**"}
+  ]
+}

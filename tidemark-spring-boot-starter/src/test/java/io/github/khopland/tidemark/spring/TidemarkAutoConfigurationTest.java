@@ -199,10 +199,16 @@ final class TidemarkAutoConfigurationTest {
 
     @Test
     void worksWithoutWhatIsOptional() {
-        app.withClassLoader(new FilteredClassLoader("io.micrometer", "io.github.khopland.tidemark.micrometer", "io.github.khopland.tidemark.web",
-            "tools.jackson", "org.springframework.boot.health", "org.springframework.web")).run(ctx -> {
+        app.withConfiguration(AutoConfigurations.of(TidemarkPublishAutoConfiguration.class))
+            .withClassLoader(new FilteredClassLoader("io.micrometer", "io.github.khopland.tidemark.micrometer",
+                "io.github.khopland.tidemark.publish", "io.github.khopland.tidemark.web",
+                "tools.jackson", "org.springframework.boot.health", "org.springframework.web"))
+            .run(ctx -> {
                 assertThat(ctx).hasNotFailed();
                 await("SELECT count(*) FROM seen", 4L);
+                List<String> tables = jdbc.queryForList(
+                    "SELECT tablename FROM pg_tables WHERE schemaname = 'tidemark' ORDER BY tablename", String.class);
+                assertThat(tables).containsExactly("feed", "feed_issue", "feed_schema_version", "feed_seen_key");
             });
     }
 

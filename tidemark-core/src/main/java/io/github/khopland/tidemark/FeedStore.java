@@ -1,6 +1,5 @@
 package io.github.khopland.tidemark;
 
-import java.sql.Array;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -10,24 +9,19 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
 
 /** The feed tables. Methods that take a connection run in its transaction, the others in one of their own. */
 final class FeedStore {
 
-    /** How many events or keys one statement deletes or goes through. */
+    /** How many keys one statement deletes or goes through. */
     static final int BATCH = 5_000;
-    private static final int MIN_NUMBERED = 1_000;
-    /** Gives all events that have no position yet one. */
-    static final int NUMBER_ALL = Integer.MAX_VALUE;
 
     private static final Sql ROWS = sql("rows", "which", "p.feed_name = ANY(:feeds::text[])");
     private static final Sql ROW = sql("rows", "which",
@@ -39,6 +33,8 @@ final class FeedStore {
     private static final Sql SEEK = sql("put", "conflict", MOVE);
     private static final Sql CREATE = sql("put", "conflict",
         MOVE + " WHERE p.cursor_value IS NULL AND EXCLUDED.cursor_value IS NOT NULL");
+    private static final Sql SEED = sql("put", "conflict",
+        MOVE + " WHERE p.version = 0 AND p.items_ingested = 0 AND p.items_rejected = 0");
     private static final Sql ADVANCE = sql("advance");
     private static final Sql CLAIM = sql("claim");
     private static final Sql NEXT = sql("next");
@@ -67,15 +63,7 @@ final class FeedStore {
     private static final Sql LETTERS_PRUNE = sql("dead_letter_prune");
     private static final Sql LETTERS_COUNT = sql("dead_letter_count");
     private static final Sql RESET = sql("reset");
-    private static final Sql EVENT_APPEND = sql("event_append");
-    private static final Sql EVENT_APPEND_ALL = sql("event_append_all");
-    private static final Sql EVENT_LOCK = sql("event_lock");
-    private static final Sql EVENT_NUMBER = sql("event_number");
-    private static final Sql EVENTS_FORWARD = sql("events", "order", "ASC");
-    private static final Sql EVENTS_BACKWARD = sql("events", "order", "DESC");
-    private static final Sql EVENT_AT = sql("event_at");
-    private static final Sql EVENTS_BEHIND = sql("events_behind");
-    private static final Sql EVENT_TRIM = sql("event_trim");
+    private static final Sql PROMOTE_SHADOW = sql("promote_shadow");
     private static final Sql RATE_LIMIT_TAKE = sql("rate_limit_take");
     private static final Sql SHADOW_DIFF_PUT = sql("shadow_diff_put");
     private static final Sql SHADOW_DIFFS = sql("shadow_diffs");
@@ -144,11 +132,21 @@ final class FeedStore {
             .column("pauses", rows, Start::pause);
     }
 
-    /** Creates the rows that are missing. */
-    void create(List<Start> rows) {
-        if (!rows.isEmpty()) {
-            update("register " + rows, put(CREATE, rows));
+    /** Creates the rows that are missing. Returns how many rows were created or initialized. */
+    int create(List<Start> rows) {
+        return rows.isEmpty() ? 0 : update("register " + rows, put(CREATE, rows));
+    }
+
+    /** Seeds untouched partitions ({@code version = 1} with zero processed items), advancing {@code version} to 2. */
+    int seed(String feed, @Nullable String partition, List<Start> rows, String detail) {
+        if (rows.isEmpty()) {
+            return 0;
         }
+        int seeded = update("seed " + feed, put(SEED, rows));
+        if (seeded > 0) {
+            update("seed " + feed, note(feed, partition, "SEED", detail));
+        }
+        return seeded;
     }
 
     /** Creates a replay, which is due at once. */
@@ -186,11 +184,38 @@ final class FeedStore {
      * @param forget the lasting deduplication keys too, and the dead letters, as everything is read again
      */
     void seek(String feed, @Nullable String partition, List<Start> to, boolean forget, String action, String detail) {
+        seek(feed, partition, to, forget, action, detail, null);
+    }
+
+    /** Moves partitions and optionally runs {@code txCallback} in the same transaction. */
+    void seek(
+        String feed, @Nullable String partition, List<Start> to, boolean forget, String action, String detail,
+        Db.@Nullable Work<@Nullable Void> txCallback
+    ) {
         List<Db.Call> calls = new ArrayList<>(List.of(put(SEEK, to), clear(feed, partition, forget), note(feed, partition, action, detail)));
         if (forget) {
             calls.add(db.sql(LETTERS_CLEAR).set("feed", feed).set("partition", partition));
+            calls.add(db.sql(PARKED_KEY_CLEAR).set("feed", feed).set("partition", partition));
         }
-        update("seek " + feed, calls.toArray(Db.Call[]::new));
+        if (txCallback == null) {
+            update("seek " + feed, calls.toArray(Db.Call[]::new));
+            return;
+        }
+        db.inTx("seek " + feed, conn -> {
+            try (Db.Results _ = db.run(conn, calls)) {
+                // statements applied inside the same transaction
+            }
+            txCallback.run(conn);
+            return null;
+        });
+    }
+
+    /** Promotes a shadow feed to live across all nodes, disabling dry-run rollback and resuming it. */
+    void promoteShadow(String shadowFeed, @Nullable String baselineFeed, String by) {
+        String detail = baselineFeed != null ? by + ": promoted over " + baselineFeed : by + ": promoted";
+        update("promote shadow " + shadowFeed,
+            db.sql(PROMOTE_SHADOW).set("feed", shadowFeed),
+            note(shadowFeed, null, "PROMOTE_SHADOW", detail));
     }
 
     void pause(String feed, @Nullable String partition, boolean paused, @Nullable String reason, @Nullable String by) {
@@ -434,114 +459,6 @@ final class FeedStore {
     /** Test support: deletes everything. */
     void reset() {
         update("reset the feeds", db.sql(RESET));
-    }
-
-    // -------------------------------------------------------------------------
-    // Events of published feeds
-    // -------------------------------------------------------------------------
-
-    /** An event as stored. */
-    @SuppressWarnings("ArrayRecordComponent")
-    record Event(long position, UUID id, @Nullable String key, String contentType, byte[] payload, Map<String, String> headers,
-                 Instant appendedAt, Instant publishedAt) {}
-
-    /** Events, with the state their log was in. */
-    record Events(long trimmed, long last, Instant createdAt, List<Event> rows) {}
-
-    /** Appends events, all with the same headers, in {@code conn}'s transaction, or in one of their own if it is null. */
-    void append(
-        @Nullable Connection conn, long log, String contentType, Map<String, String> headers, List<@Nullable String> keys, List<byte[]> payloads
-    ) {
-        Db.Call call = (keys.size() == 1 ? db.sql(EVENT_APPEND).set("id", UUID.randomUUID().toString()).set("key", keys.getFirst()).set("payload", payloads.getFirst())
-            : db.sql(EVENT_APPEND_ALL).column("keys", keys, key -> key).column("payloads", payloads, payload -> payload))
-            .set("log", log).set("content_type", contentType).set("headers", headers.isEmpty() ? null
-                : headers.entrySet().stream().flatMap(header -> Stream.of(header.getKey(), header.getValue())).toList());
-        if (conn == null) {
-            update("append to a published feed", call);
-            return;
-        }
-        try {
-            call.update(conn);
-        } catch (SQLException e) {
-            throw new FeedException("Failed to append to a published feed", e);
-        }
-    }
-
-    /**
-     * Up to {@code limit} events in {@code (after, upto]}, oldest or newest first.
-     *
-     * @param number how many of the events that have no position yet to give one first, at least: as many as are to be read,
-     *               0 for none, or {@link #NUMBER_ALL} to know the end
-     */
-    Events events(long log, long after, long upto, int limit, boolean newestFirst, int number) {
-        List<Db.Call> calls = new ArrayList<>(3);
-        if (number > 0) {
-            calls.add(db.sql(EVENT_LOCK).set("log", log));
-            calls.add(db.sql(EVENT_NUMBER).set("log", log).set("limit", number == NUMBER_ALL ? BATCH : Math.max(MIN_NUMBERED, number)));
-        }
-        calls.add(db.sql(newestFirst ? EVENTS_BACKWARD : EVENTS_FORWARD).set("log", log).set("after", Math.max(0, after))
-            .set("upto", upto).set("limit", limit));
-        return db.auto("read a published feed", conn -> {
-            while (true) {
-                try (Db.Results results = db.run(conn, calls)) {
-                    boolean more = false;
-                    if (number > 0) {
-                        results.skip();
-                        more = results.list(rs -> rs.getBoolean("more")).contains(true);
-                    }
-                    List<Event> rows = new ArrayList<>();
-                    List<Events> state = results.list(rs -> {
-                        long position = rs.getLong("position");
-                        if (!rs.wasNull()) {
-                            rows.add(new Event(position, rs.getObject("event_id", UUID.class), rs.getString("event_key"),
-                                rs.getString("content_type"), rs.getBytes("payload"), headers(rs), Db.time(rs, "appended_at"),
-                                Db.time(rs, "published_at")));
-                        }
-                        return new Events(rs.getLong("trimmed_position"), rs.getLong("last_position"),
-                            Db.time(rs, "created_at"), rows);
-                    });
-                    if (state.isEmpty()) {
-                        throw new FeedException("The published feed has no row in the table feed");
-                    }
-                    if (!more || number != NUMBER_ALL) {
-                        return state.getFirst();
-                    }
-                }
-            }
-        });
-    }
-
-    /** In the order they were given, so that a document with them is the same on every node. */
-    private static Map<String, String> headers(ResultSet rs) throws SQLException {
-        Array column = rs.getArray("headers");
-        if (column == null) {
-            return Map.of();
-        }
-        String[] stored = (String[]) column.getArray();
-        Map<String, String> headers = new LinkedHashMap<>();
-        for (int i = 0; i + 1 < stored.length; i += 2) {
-            headers.put(stored[i], stored[i + 1]);
-        }
-        return headers;
-    }
-
-    /** The position before the first event published at or after {@code time}, or the last position. */
-    long positionAt(long log, Instant time) {
-        return number(db.sql(EVENT_AT).set("log", log).set("time", time));
-    }
-
-    /** How many events come after {@code position}, with those that have no position yet. */
-    long eventsBehind(long log, long position) {
-        return number(db.sql(EVENTS_BEHIND).set("log", log).set("position", position));
-    }
-
-    /** Deletes up to {@value #BATCH} events, up to a position, published longer ago than {@code retention}. Returns how many. */
-    long trimEvents(long log, long upto, Duration retention) {
-        return number(db.sql(EVENT_TRIM).set("log", log).set("limit", BATCH).set("upto", upto).set("retention_us", micros(retention)));
-    }
-
-    private long number(Db.Call call) {
-        return db.auto("read a published feed", conn -> Objects.requireNonNullElse(call.one(conn, rs -> rs.getLong(1)), 0L));
     }
 
     // -------------------------------------------------------------------------

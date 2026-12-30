@@ -106,12 +106,13 @@ scope `read:packages`. Put it in `~/.m2/settings.xml`, under the id of the repos
 | Module | What it has |
 |---|---|
 | `tidemark-bom` | The versions of the others, to import |
-| `tidemark-core` | Declarative `FeedSpec` pipelines, `Entry<E>`, sealed `Outcome`, key-sharded virtual lanes, hybrid `LISTEN/NOTIFY`, upcasters, cluster rate limits, shadow diffs, `TransactionalSink`, published feeds, and `JdbcFeedSource`. Needs only the Postgres driver and SLF4J |
+| `tidemark-core` | Declarative `FeedSpec` pipelines, `Entry<E>`, sealed `Outcome`, key-sharded virtual lanes, hybrid `LISTEN/NOTIFY`, cluster rate limits, shadow diffs, `TransactionalSink`, `FeedExtension`, and `JdbcFeedSource`. 4 core tables; needs only the Postgres driver, SLF4J and JSpecify |
+| `tidemark-publish` | Optional transactional outbox & published feeds (`PublishedFeeds`, `PublishedFeed`, `PublishedFeedReader`, `UpcasterRegistry`, `EventCodecs`, unlimited or time-based retention, local multi-consumer topics). Adds `feed_log` and `feed_event` only when included |
 | `tidemark-cdc` | Native PostgreSQL logical replication (`pgoutput`) `PostgresCdcSource` with `Lsn` cursors and leased slot failover |
-| `tidemark-web` | Atom, RSS, JSON Feed, CloudEvents 1.0, `WebhookSink` (HMAC-SHA256 + circuit breaker), `WebhookIngress`, HTTP APIs, SSE and log files |
+| `tidemark-web` | Atom, RSS, JSON Feed, `AtomArchiveSource`, `AtomHopperSource`, `AtomOffsetSource`, `FeedHttp`, `HttpApiSource`, CloudEvents 1.0, `WebhookSink` (HMAC-SHA256 + circuit breaker), `WebhookIngress`, SSE and log files |
 | `tidemark-studio` | Zero-dependency embeddable Ops UI and JSON API (`TidemarkStudio`) |
 | `tidemark-kafka` | A Kafka topic as a source or a sink |
-| `tidemark-spring-boot-starter` | Feeds as Spring Boot 4 beans, `@Transactional` publishing, DevTools integration and loopback-only local Studio |
+| `tidemark-spring-boot-starter` | Feeds as Spring Boot 4 beans, `TidemarkCommitTransaction`, optional `@Transactional` publishing, authenticated `StudioEndpoints`, DevTools integration and loopback-only local Studio |
 | `tidemark-micrometer` | Metrics and traces, for Prometheus, OpenTelemetry and others |
 | `tidemark-test` | A JUnit extension, sources in memory and test kits for your own sources |
 

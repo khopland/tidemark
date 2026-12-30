@@ -3,9 +3,9 @@ package io.github.khopland.tidemark.spring;
 import java.util.Objects;
 import java.util.Optional;
 
-import io.github.khopland.tidemark.FeedPublication;
-import io.github.khopland.tidemark.FeedResponse;
-import io.github.khopland.tidemark.Feeds;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.FeedResponse;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
@@ -23,8 +23,8 @@ import org.springframework.web.servlet.function.ServerResponse;
  * <p>All of them, at the paths given to {@link FeedPublication#serve}:
  * <pre>{@code
  * @Bean
- * RouterFunction<ServerResponse> feedRoutes(Feeds feeds) {
- *     return PublishedFeedEndpoints.routes(feeds).filter((request, next) ->
+ * RouterFunction<ServerResponse> feedRoutes(PublishedFeeds publishedFeeds) {
+ *     return PublishedFeedEndpoints.routes(publishedFeeds).filter((request, next) ->
  *         mayRead(request) ? next.handle(request) : ServerResponse.status(HttpStatus.FORBIDDEN).build());
  * }
  * }</pre>
@@ -34,7 +34,7 @@ import org.springframework.web.servlet.function.ServerResponse;
  * @GetMapping("/feeds/orders.atom")
  * @PreAuthorize("hasAuthority('orders:read')")
  * ResponseEntity<byte[]> orders(RequestEntity<?> request) {
- *     return PublishedFeedEndpoints.respond(feeds, "/feeds/orders.atom", request);
+ *     return PublishedFeedEndpoints.respond(publishedFeeds, "/feeds/orders.atom", request);
  * }
  * }</pre>
  */
@@ -47,11 +47,11 @@ public final class PublishedFeedEndpoints {
      * them before controllers. They check nothing themselves: add a
      * {@linkplain RouterFunction#filter filter}, or cover their paths in the application's security.
      */
-    public static RouterFunction<ServerResponse> routes(Feeds feeds) {
-        Objects.requireNonNull(feeds, "feeds");
+    public static RouterFunction<ServerResponse> routes(PublishedFeeds publishedFeeds) {
+        Objects.requireNonNull(publishedFeeds, "publishedFeeds");
         // Looks paths up per request, since publications are registered after Spring MVC collects its routes
-        return request -> isRead(request.method()) && feeds.serves(request.path())
-            ? Optional.of(found -> answer(feeds, found))
+        return request -> isRead(request.method()) && publishedFeeds.serves(request.path())
+            ? Optional.of(found -> answer(publishedFeeds, found))
             : Optional.empty();
     }
 
@@ -62,8 +62,8 @@ public final class PublishedFeedEndpoints {
      * @param path as given to {@link FeedPublication#serve}
      * @throws IllegalArgumentException if no publication serves {@code path}
      */
-    public static ResponseEntity<byte[]> respond(Feeds feeds, String path, RequestEntity<?> request) {
-        FeedResponse response = feeds
+    public static ResponseEntity<byte[]> respond(PublishedFeeds publishedFeeds, String path, RequestEntity<?> request) {
+        FeedResponse response = publishedFeeds
             .serve(path, request.getUrl(), request.getHeaders().getFirst(HttpHeaders.IF_NONE_MATCH))
             .orElseThrow(() -> new IllegalArgumentException("No published feed is served at " + path));
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(response.status())
@@ -80,8 +80,8 @@ public final class PublishedFeedEndpoints {
         return method.equals(HttpMethod.GET) || method.equals(HttpMethod.HEAD);
     }
 
-    private static ServerResponse answer(Feeds feeds, ServerRequest request) {
-        ResponseEntity<byte[]> response = respond(feeds, request.path(),
+    private static ServerResponse answer(PublishedFeeds publishedFeeds, ServerRequest request) {
+        ResponseEntity<byte[]> response = respond(publishedFeeds, request.path(),
             RequestEntity.method(request.method(), request.uri()).headers(request.headers().asHttpHeaders()).build());
         ServerResponse.BodyBuilder builder = ServerResponse.status(response.getStatusCode())
             .headers(headers -> headers.putAll(response.getHeaders()));

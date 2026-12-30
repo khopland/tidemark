@@ -6,11 +6,11 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
@@ -43,14 +43,14 @@ public final class FeedContext {
     private final FeedRow row;
     private final FeedTx tx;
     private final Map<Class<?>, Function<FeedContext, ?>> makers;
-    private final @Nullable FeedLogs logs;
+    private final boolean backward;
     private final Map<Class<?>, Object> made = new HashMap<>();
 
-    FeedContext(FeedRow row, FeedTx tx, Map<Class<?>, Function<FeedContext, ?>> makers, @Nullable FeedLogs logs) {
+    FeedContext(FeedRow row, FeedTx tx, Map<Class<?>, Function<FeedContext, ?>> makers, boolean backward) {
         this.row = row;
         this.tx = tx;
         this.makers = makers;
-        this.logs = logs;
+        this.backward = backward;
     }
 
     /** The name of the feed. */
@@ -66,6 +66,14 @@ public final class FeedContext {
     /** The id of the {@linkplain FeedClient#replay replay} that is being read, or null when it isn't one. */
     public @Nullable String replayId() {
         return row.replayId();
+    }
+
+    /**
+     * True when the current page is being read backward (newest first), for example during the
+     * initial scan of a {@link FeedDirection#BACKWARD_THEN_FORWARD} feed or a {@link FeedDirection#BACKWARD} burst.
+     */
+    public boolean isBackward() {
+        return backward;
     }
 
     /**
@@ -188,19 +196,6 @@ public final class FeedContext {
     }
 
     /**
-     * Appends {@code event} to a local {@link PublishedFeed} atomically inside this page's Postgres
-     * transaction, waking downstream readers after commit.
-     */
-    public <T> void publish(Class<? extends PublishedFeed<T>> target, @Nullable String key, T event) {
-        Objects.requireNonNull(target, "target");
-        Objects.requireNonNull(event, "event");
-        if (logs == null) {
-            throw new IllegalStateException("Published feeds are not available in this context");
-        }
-        logs.append(connection(), null, target, Map.of(), Collections.singletonList(key), List.of(event));
-    }
-
-    /**
      * Runs {@code work} in the transaction that moves the feed, once the handler has returned. It is dropped if the handler
      * fails or its entries are handled again. A page that only writes in this way holds no connection while its handler runs.
      *
@@ -217,6 +212,14 @@ public final class FeedContext {
      */
     public void afterCommit(Runnable action) {
         tx.afterCommit(Objects.requireNonNull(action, "action"));
+    }
+
+    /**
+     * Runs {@code action} after the page's transaction finishes, passing {@code true} if committed
+     * or {@code false} if rolled back (including savepoint rollbacks during bisection or dry-run).
+     */
+    public void afterCompletion(Consumer<Boolean> action) {
+        tx.afterCompletion(Objects.requireNonNull(action, "action"));
     }
 
     /**

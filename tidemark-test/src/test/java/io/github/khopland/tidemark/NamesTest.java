@@ -2,6 +2,8 @@ package io.github.khopland.tidemark;
 
 import java.util.List;
 
+import io.github.khopland.tidemark.publish.PublishedFeed;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;

@@ -12,7 +12,6 @@ import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.source.ReverseCursorSource;
 import io.github.khopland.tidemark.source.Splittable;
 import io.github.khopland.tidemark.source.TimeSeekable;
-import io.github.khopland.tidemark.web.SequenceJsonFormat.Document;
 
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JavaType;
@@ -45,7 +44,7 @@ public final class PublishedFeedSource<E> implements ReverseCursorSource<Publish
     public static <E> PublishedFeedSource<E> of(String endpoint, Class<E> eventType, HttpOption... http) {
         JsonMapper mapper = JsonMapper.shared();
         return new PublishedFeedSource<>(URI.create(endpoint), new Http(http), mapper,
-            mapper.getTypeFactory().constructParametricType(Document.class, eventType));
+            mapper.getTypeFactory().constructParametricType(SequenceJsonDocument.class, eventType));
     }
 
     /** This source reading the events with this mapper rather than Jackson's shared one. */
@@ -104,7 +103,7 @@ public final class PublishedFeedSource<E> implements ReverseCursorSource<Publish
 
     @Override
     public Page<PublishedEntry<E>, Long> read(String partition, Long cursor, int max) throws Exception {
-        Document<E> document = fetch("&after=" + cursor, max);
+        SequenceJsonDocument<E> document = fetch("&after=" + cursor, max);
         if (cursor < document.trimmed()) {
             throw new IllegalStateException("Events " + (cursor + 1) + " to " + document.trimmed() + " of " + description()
                 + " were deleted by its retention before they were read here. Reset to the beginning to go on with the oldest left");
@@ -115,14 +114,14 @@ public final class PublishedFeedSource<E> implements ReverseCursorSource<Publish
 
     @Override
     public Page<PublishedEntry<E>, Long> readBackward(String partition, Long cursor, @Nullable Long stopAfter, int max) throws Exception {
-        Document<E> document = fetch("&before=" + (cursor + 1), max);
+        SequenceJsonDocument<E> document = fetch("&before=" + (cursor + 1), max);
         long floor = Math.max(document.trimmed(), stopAfter != null ? stopAfter : 0);
         List<PublishedEntry<E>> events = document.events().stream().takeWhile(event -> event.position() > floor).toList();
         long next = events.isEmpty() ? floor : Math.max(floor, events.getLast().position() - 1);
         return Page.of(events, next, document.more() && next > floor);
     }
 
-    private Document<E> fetch(String query, int max) throws Exception {
+    private SequenceJsonDocument<E> fetch(String query, int max) throws Exception {
         String address = endpoint + (endpoint.toString().contains("?") ? "&" : "?") + "limit=";
         return http.page(size -> URI.create(address + size + query), Math.min(max, MOST),
             response -> mapper.readValue(http.body(response, http.maxSize, 200), type));

@@ -19,19 +19,20 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.tidemark.Entry;
 import io.github.khopland.tidemark.ErrorClassifier;
-import io.github.khopland.tidemark.FeedPublication;
-import io.github.khopland.tidemark.FeedResponse;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.Outcome;
 import io.github.khopland.tidemark.PoisonPolicy;
-import io.github.khopland.tidemark.PublishedFeed;
 import io.github.khopland.tidemark.ShadowComparator;
 import io.github.khopland.tidemark.ShadowDiff;
 import io.github.khopland.tidemark.StartAt;
 import io.github.khopland.tidemark.TransactionalSink;
-import io.github.khopland.tidemark.UpcasterRegistry;
 import io.github.khopland.tidemark.WakeMode;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.FeedResponse;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
+import io.github.khopland.tidemark.publish.UpcasterRegistry;
 import io.github.khopland.tidemark.studio.TidemarkStudio;
 import io.github.khopland.tidemark.web.CloudEventsFormat;
 import io.github.khopland.tidemark.web.WebhookIngress;
@@ -149,7 +150,7 @@ final class Tidemark2FeaturesTest {
             .registerText("order.paid", 2, s -> s.replace("v2:", "v3:"))
             .build();
 
-        Feeds node = tester.node(b -> b
+        PublishedFeeds published = PublishedFeeds.builder(tester.dataSource())
             .upcasters(upcasters)
             .publish(FeedPublication.of(OrderEvents.class)
                 .to("db", TransactionalSink.of((events, ctx) -> {
@@ -157,9 +158,12 @@ final class Tidemark2FeaturesTest {
                         ctx.update("INSERT INTO projected (k, v) VALUES (?, ?)", e.key(), e.value());
                     }
                 }))
-                .serve("/ce/orders", CloudEventsFormat.of("urn:tidemark:test"))));
+                .serve("/ce/orders", CloudEventsFormat.of("urn:tidemark:test")))
+            .build();
 
-        OrderEvents publisher = node.publisher(OrderEvents.class);
+        Feeds node = tester.node(b -> b.extension(published));
+
+        OrderEvents publisher = published.publisher(OrderEvents.class);
         publisher.withHeaders(Map.of(UpcasterRegistry.TYPE_HEADER, "order.paid", UpcasterRegistry.VERSION_HEADER, "1"))
             .append("ord-1", "v1:100");
         tester.read(node);
@@ -171,7 +175,7 @@ final class Tidemark2FeaturesTest {
             assertThat(rs.getString(2)).isEqualTo("v3:100");
         }
 
-        FeedResponse ce = node.serve("/ce/orders", URI.create("https://example.com/ce/orders"), null).orElseThrow();
+        FeedResponse ce = published.serve("/ce/orders", URI.create("https://example.com/ce/orders"), null).orElseThrow();
         String body = new String(ce.body(), StandardCharsets.UTF_8);
         assertThat(ce.contentType()).contains("cloudevents-batch+json");
         assertThat(body).contains("\"specversion\":\"1.0\"").contains("\"type\":\"order.paid\"").contains("v3:100");
@@ -219,10 +223,13 @@ final class Tidemark2FeaturesTest {
     void webhookSinkAndWebhookIngressVerifyHmacSha256() throws Exception {
         String secret = "super-secret-key";
         List<byte[]> received = new CopyOnWriteArrayList<>();
-        Feeds node = tester.node(b -> b
+        PublishedFeeds receiverPublished = PublishedFeeds.builder(tester.dataSource())
             .publish(FeedPublication.of(RawWebhooks.class))
+            .build();
+        tester.node(b -> b
+            .extension(receiverPublished)
             .spec(FeedSpec.named("noop").from(MemoryFeed.<String>of()).forEach((_, _) -> {})));
-        WebhookIngress ingress = WebhookIngress.of(node.publisher(RawWebhooks.class), secret);
+        WebhookIngress ingress = WebhookIngress.of(receiverPublished.publisher(RawWebhooks.class), secret);
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/hook", exchange -> {
@@ -241,10 +248,13 @@ final class Tidemark2FeaturesTest {
         server.start();
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/hook";
+            PublishedFeeds senderPublished = PublishedFeeds.builder(tester.dataSource())
+                .publish(FeedPublication.of(OrderEvents.class).to("wh", WebhookSink.<String>of(url).hmacSha256(secret)))
+                .build();
             Feeds sender = tester.node(b -> b
                 .schema("hook_sender")
-                .publish(FeedPublication.of(OrderEvents.class).to("wh", WebhookSink.<String>of(url).hmacSha256(secret))));
-            sender.publisher(OrderEvents.class).append("k1", "{\"hello\":\"world\"}");
+                .extension(senderPublished));
+            senderPublished.publisher(OrderEvents.class).append("k1", "{\"hello\":\"world\"}");
             tester.read(sender);
             assertThat(received).hasSize(1);
             assertThat(new String(received.getFirst(), StandardCharsets.UTF_8)).isEqualTo("{\"hello\":\"world\"}");
@@ -259,22 +269,28 @@ final class Tidemark2FeaturesTest {
     @Test
     void autoListenWakesAnotherNodeQuickly() throws Exception {
         CountDownLatch delivered = new CountDownLatch(1);
+        PublishedFeeds readerPublished = PublishedFeeds.builder(tester.dataSource())
+            .publish(FeedPublication.of(OrderEvents.class).to("sink", events -> {
+                if (!events.isEmpty()) delivered.countDown();
+            }))
+            .build();
         Feeds reader = tester.node(b -> b
             .schema("listen_test")
             .readInBackground(true)
             .wakeMode(WakeMode.AUTO_LISTEN)
-            .publish(FeedPublication.of(OrderEvents.class).to("sink", events -> {
-                if (!events.isEmpty()) delivered.countDown();
-            })));
-        Feeds writer = tester.node(b -> b
+            .extension(readerPublished));
+        PublishedFeeds writerPublished = PublishedFeeds.builder(tester.dataSource())
+            .publish(FeedPublication.of(OrderEvents.class).to("sink", _ -> {}))
+            .build();
+        tester.node(b -> b
             .schema("listen_test")
             .readInBackground(false)
             .wakeMode(WakeMode.AUTO_LISTEN)
-            .publish(FeedPublication.of(OrderEvents.class).to("sink", _ -> {})));
+            .extension(writerPublished));
 
         // Give listener a moment to attach, then append from writer
         Thread.sleep(100);
-        writer.publisher(OrderEvents.class).append("fast", "ping");
+        writerPublished.publisher(OrderEvents.class).append("fast", "ping");
         assertThat(delivered.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(reader.isRunning()).isTrue();
     }
@@ -284,28 +300,36 @@ final class Tidemark2FeaturesTest {
         List<String> searchSeen = new CopyOnWriteArrayList<>();
         List<String> liveSeen = new CopyOnWriteArrayList<>();
 
-        Feeds writer = tester.node(b -> b
+        PublishedFeeds writerPublished = PublishedFeeds.builder(tester.dataSource())
+            .publish(FeedPublication.of(OrderEvents.class))
+            .build();
+        tester.node(b -> b
             .schema("local_topics")
-            .publish(FeedPublication.of(OrderEvents.class)));
-        writer.publisher(OrderEvents.class).append("o1", "first");
+            .extension(writerPublished));
+        writerPublished.publisher(OrderEvents.class).append("o1", "first");
+
+        PublishedFeeds consumerPublished = PublishedFeeds.builder(tester.dataSource()).build();
+        // Register consumers BEFORE publication to verify order-independent binding
+        FeedSpec<io.github.khopland.tidemark.FeedEvent<String>> searchSpec = consumerPublished
+            .fromPublished("search-indexer", OrderEvents.class, StartAt.OLDEST)
+            .forEach((entry, _) -> searchSeen.add(entry.value().key() + "=" + entry.value().value()));
+        FeedSpec<io.github.khopland.tidemark.FeedEvent<String>> liveSpec = consumerPublished
+            .fromPublished("live-analytics", OrderEvents.class, StartAt.LATEST)
+            .forEach((entry, _) -> liveSeen.add(entry.value().key() + "=" + entry.value().value()));
+        consumerPublished.register(FeedPublication.of(OrderEvents.class));
 
         Feeds consumers = tester.node(b -> b
             .schema("local_topics")
-            // Register consumers BEFORE publication to verify order-independent binding
-            .spec(FeedSpec.named("search-indexer")
-                .fromPublished(OrderEvents.class, StartAt.OLDEST)
-                .forEach((entry, _) -> searchSeen.add(entry.value().key() + "=" + entry.value().value())))
-            .spec(FeedSpec.named("live-analytics")
-                .fromPublished(OrderEvents.class, StartAt.LATEST)
-                .forEach((entry, _) -> liveSeen.add(entry.value().key() + "=" + entry.value().value())))
-            .publish(FeedPublication.of(OrderEvents.class)));
+            .spec(searchSpec)
+            .spec(liveSpec)
+            .extension(consumerPublished));
 
         // search-indexer reads o1 from OLDEST; live-analytics started at LATEST so it skips o1
         tester.read(consumers);
         assertThat(searchSeen).containsExactly("o1=first");
         assertThat(liveSeen).isEmpty();
 
-        writer.publisher(OrderEvents.class).append("o2", "second");
+        writerPublished.publisher(OrderEvents.class).append("o2", "second");
         consumers.pollNow();
         tester.read(consumers);
 
@@ -357,5 +381,15 @@ final class Tidemark2FeaturesTest {
         assertThat(overview).contains("\"shadowOf\":\"orders-v1\"").contains("\"shadowDiffs\":1");
         assertThat(studio.handle("POST", "/api/feeds/orders-v2/promote", Map.of()).status()).isEqualTo(200);
         assertThat(node.feed("orders-v1").status().paused()).isTrue();
+
+        // After promotion, dryRunRollback is disabled and subsequent entries commit to shadow_target
+        source.append("live-4");
+        node.feed("orders-v2").pollNow();
+        tester.read(node);
+        try (Connection c = tester.dataSource().getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT val FROM shadow_target")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("live-4");
+        }
     }
 }

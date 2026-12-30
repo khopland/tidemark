@@ -4,10 +4,10 @@ import java.util.List;
 
 
 /**
- * Sends the events of a {@link PublishedFeed} to another system, such as a broker or a webhook.
+ * Sends feed events to another system, such as a broker or a webhook.
  *
- * <p>Each sink of a feed has its own saved position, so one that is down holds back neither the
- * others nor the code that appends events.
+ * <p>When attached to a published feed, each sink has its own saved position, so one that is down holds back neither
+ * the others nor the code that appends events.
  *
  * @param <E> event type
  */

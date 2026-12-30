@@ -31,7 +31,7 @@ import org.jspecify.annotations.Nullable;
  * }</pre>
  *
  * <p>A record's key is the event's key, so Kafka keeps one key's events in one partition, in order. Its
- * value is the event as the {@link io.github.khopland.tidemark.EventCodecs} of the feeds wrote it unless
+ * value is the event as its codec wrote it unless
  * {@link #value} says otherwise, and its timestamp is when the event was appended. The headers
  * {@value #EVENT_ID_HEADER} and {@value #POSITION_HEADER} hold {@link FeedEvent#id()} and
  * {@link FeedEvent#position()} as text, and those of {@link FeedEvent#headers()} come along.

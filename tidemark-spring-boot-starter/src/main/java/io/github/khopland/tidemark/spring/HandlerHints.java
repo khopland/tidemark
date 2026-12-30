@@ -1,11 +1,9 @@
 package io.github.khopland.tidemark.spring;
 
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Set;
 
 import io.github.khopland.tidemark.FeedSpec;
-import io.github.khopland.tidemark.PublishedFeed;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.aot.hint.BindingReflectionHintsRegistrar;
@@ -16,8 +14,7 @@ import org.springframework.beans.factory.support.RegisteredBean;
 import org.springframework.core.ResolvableType;
 
 /**
- * Registers GraalVM native-image reflection hints for entry types of {@link FeedSpec}
- * and {@link PublishedFeed} beans.
+ * Registers GraalVM native-image reflection hints for entry types of {@link FeedSpec} beans.
  */
 final class HandlerHints implements BeanRegistrationAotProcessor {
 
@@ -27,7 +24,7 @@ final class HandlerHints implements BeanRegistrationAotProcessor {
         if (!FeedSpec.class.isAssignableFrom(type)) {
             return null;
         }
-        Class<?>[] entries = entriesOf(bean.getBeanType());
+        Class<?>[] entries = entriesOf(bean.getBeanType(), FeedSpec.class);
         if (entries.length == 0) {
             return null;
         }
@@ -38,18 +35,15 @@ final class HandlerHints implements BeanRegistrationAotProcessor {
         new BindingReflectionHintsRegistrar().registerReflectionHints(hints.reflection(), entries);
     }
 
-    /** What the feed definition, spec, or published feed has in its type arguments. */
-    static Class<?>[] entriesOf(ResolvableType type) {
+    /** What {@code root} has in its type arguments on {@code type}. */
+    static Class<?>[] entriesOf(ResolvableType type, Class<?> root) {
         Set<Class<?>> entries = new LinkedHashSet<>();
-        for (Class<?> feed : List.of(FeedSpec.class, PublishedFeed.class)) {
-            for (ResolvableType entry : type.as(feed).getGenerics()) {
-                collect(entry, entries);
-            }
+        for (ResolvableType entry : type.as(root).getGenerics()) {
+            collect(entry, entries);
         }
         return entries.toArray(Class<?>[]::new);
     }
 
-    /** Also what is in a {@code List<Order>} or an {@code Order[]}. */
     private static void collect(ResolvableType type, Set<Class<?>> entries) {
         if (type.isArray()) {
             collect(type.getComponentType(), entries);

@@ -5,10 +5,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import io.github.khopland.tidemark.FeedFormat;
-import io.github.khopland.tidemark.FeedPage;
-import io.github.khopland.tidemark.FeedPublication;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.FeedFormat;
+import io.github.khopland.tidemark.publish.FeedPage;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -37,17 +38,20 @@ final class UnreadPublishedFeedTest {
     };
 
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(feeds -> feeds
-        .publish(FeedPublication.of(Readings.class).serve("/readings", VALUES).eventsPerDocument(2)));
+    final FeedTester tester = FeedTester.of((feeds, ds) -> feeds
+        .extension(PublishedFeeds.builder(ds)
+            .publish(FeedPublication.of(Readings.class).serve("/readings", VALUES).eventsPerDocument(2))
+            .build()));
 
     @Test
     void theNewestDocumentHasTheNewestEventsHoweverManyWereAppended() {
-        tester.feeds().publisher(Readings.class).appendAll(IntStream.range(0, 12_000).mapToObj(i -> "v" + i).toList(), _ -> null);
-        assertThat(document()).isEqualTo("0..12000: v11999 v11998");
+        PublishedFeeds published = tester.feeds().extension(PublishedFeeds.class).orElseThrow();
+        published.publisher(Readings.class).appendAll(IntStream.range(0, 12_000).mapToObj(i -> "v" + i).toList(), _ -> null);
+        assertThat(document(published)).isEqualTo("0..12000: v11999 v11998");
     }
 
-    private String document() {
-        return new String(tester.feeds().serve("/readings", URI.create("https://example.test/readings"), null).orElseThrow().body(),
+    private String document(PublishedFeeds published) {
+        return new String(published.serve("/readings", URI.create("https://example.test/readings"), null).orElseThrow().body(),
             StandardCharsets.UTF_8);
     }
 }

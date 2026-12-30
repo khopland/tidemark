@@ -11,8 +11,8 @@ import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamWriter;
 
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedFormat;
-import io.github.khopland.tidemark.FeedPage;
+import io.github.khopland.tidemark.publish.FeedFormat;
+import io.github.khopland.tidemark.publish.FeedPage;
 
 import org.jspecify.annotations.Nullable;
 
