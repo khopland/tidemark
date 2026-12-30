@@ -75,6 +75,11 @@ final class Lease {
         Thread.interrupted(); // cleared
     }
 
+    /** Called by the turn if it could not give the partition back after all. */
+    synchronized void goesOn() {
+        this.end = null;
+    }
+
     /** How the turn ended, or null while it is read. */
     @Nullable TurnEnd end() {
         return end;

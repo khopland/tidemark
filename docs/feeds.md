@@ -280,6 +280,19 @@ restart them: a source that is down would restart every one.
 `tidemark-micrometer` has metrics and traces, with a Grafana dashboard and alerts; see [Monitoring](monitoring.md). For something
 else, pass a `FeedObserver` to the builder.
 
+### Cost
+
+Postgres is usually what costs most. What drives it, and what you can do about it:
+
+| Cost | What to do |
+|---|---|
+| Each poll takes a partition and gives it back | Raise `pollInterval` where nobody waits for the entries. Partitions that are due at about the same time share the statements |
+| A page is a transaction that is flushed to disk | Raise `pageSize` or `pollInterval` for fewer and larger pages |
+| `afterCommit` and `afterCompletion` make the node give the partition back in a transaction of its own | Leave them out where nothing has to come after the commit. The last page then gives the partition back itself |
+| Handlers that write an entry at a time | Use `forEachPage` or `onPage` with `ctx.batchUpdate(...)`, or `ctx.copyIn(...)` for many rows |
+| Every node looks for changes of others each second, also when nothing is due | `maxIdleWait(Duration.ofSeconds(10))`, if a `pollNow` or a new replay on another node may take that long. Or `WakeMode.AUTO_LISTEN`, for one more connection for each node |
+| Each node asks the sources for their lag every 15 seconds | Ask [less often](monitoring.md#metrics) |
+
 ## Publishing a feed
 
 Feed publishing lives in the optional **`tidemark-publish`** module (`io.github.khopland.tidemark.publish`), so applications

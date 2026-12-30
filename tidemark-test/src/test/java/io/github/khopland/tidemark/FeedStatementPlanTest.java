@@ -103,6 +103,8 @@ final class FeedStatementPlanTest {
         FeedRow row = claimed.row();
         FeedStep<String> step = new FeedStep<>(List.of("e"), "1", null, null, false, false, true, false, false, true);
         List<String> keys = IntStream.range(0, PAGE).mapToObj(i -> "k" + i * 7).toList();
+        List<FeedStore.Ended> turns = store.claim(Map.of("f2", 4), LEASE).taken().stream()
+            .map(one -> new FeedStore.Ended(one.row(), one.lease(), new TurnEnd.Release(Duration.ofSeconds(1), true))).toList();
         Map<String, Hot> hot = new LinkedHashMap<>();
         // The first statement: Postgres 19 reads up to 6 pages more to plan it than to run it again
         hot.put("read a partition", new Hot(20, _ -> store.row(FEED, "p1")));
@@ -110,7 +112,7 @@ final class FeedStatementPlanTest {
         hot.put("find nothing to take", new Hot(300, _ -> assertThat(store.claim(Map.of(FEED, 0), LEASE).taken()).isEmpty()));
         hot.put("renew a lease", new Hot(20, _ -> assertThat(store.renew(Map.of(claimed.lease(), row.id()), LEASE)).hasSize(1)));
         hot.put("claim keys", new Hot(1_400, conn -> store.claimKeys(conn, row, keys, Duration.ofDays(1))));
-        hot.put("move on", new Hot(60, _ -> assertThat(store.advance(null, row, claimed.lease(), step, 1, 0, true, false)).isNotNull()));
+        hot.put("move on", new Hot(60, _ -> assertThat(store.advance(null, row, claimed.lease(), step, 1, 0, true, false, null)).isNotNull()));
         hot.put("forget the keys of a run", new Hot(10, _ -> store.endRun(row, claimed.lease())));
         hot.put("go through old keys", new Hot(8_000, _ -> assertThat(store.pruneKeys(row, "", Duration.ofDays(50))).isNotNull()));
         hot.put("keep a dead letter", new Hot(30, conn -> store.putDeadLetter(conn, row, "5", "6", "boom")));
@@ -125,6 +127,13 @@ final class FeedStatementPlanTest {
         hot.put("promote a shadow", new Hot(20, _ -> store.promoteShadow(FEED, null, "tester")));
         hot.put("wake a feed", new Hot(300, _ -> store.wake(List.of(FEED), null)));
         hot.put("give a partition back", new Hot(20, _ -> store.end(row, claimed.lease(), new TurnEnd.Release(Duration.ofSeconds(1), true))));
+        hot.put("give partitions back together", new Hot(80, _ -> assertThat(store.endAll(turns)).hasSize(4)));
+        FeedStore.Claimed releaseClaim = store.claim(Map.of("f3", 1), LEASE).taken().getFirst();
+        hot.put("move on and give back", new Hot(60, _ -> {
+            FeedStore.Moved moved = store.advance(null, releaseClaim.row(), releaseClaim.lease(), step, 1, 0, true, false, Duration.ofSeconds(1));
+            assertThat(moved).isNotNull();
+            assertThat(moved.due()).isNotNull();
+        }));
         return hot;
     }
 

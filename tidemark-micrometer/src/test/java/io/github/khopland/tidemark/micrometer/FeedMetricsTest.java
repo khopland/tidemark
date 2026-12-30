@@ -4,10 +4,15 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PoisonPolicy;
+import io.github.khopland.tidemark.source.CursorCodec;
+import io.github.khopland.tidemark.source.CursorSource;
+import io.github.khopland.tidemark.source.Lag;
+import io.github.khopland.tidemark.source.Page;
 import io.github.khopland.tidemark.test.FeedTester;
 import io.github.khopland.tidemark.test.MemoryFeed;
 
@@ -131,5 +136,59 @@ final class FeedMetricsTest {
         assertThat(registry.get(MicrometerFeedObserver.POLLS).tags("feed", "orders", "outcome", "processed").timer().count()).isPositive();
         assertThat(observed).isNotEmpty().containsOnly("poll orders false");
         assertThat(registry.getMeters()).extracting(Meter::getId).noneMatch(id -> id.getTag("partition") != null);
+    }
+
+    @Test
+    void lagIntervalCanDisableOrThrottleLagQueries() {
+        AtomicInteger lagCalls = new AtomicInteger();
+        class LagSource implements CursorSource<String, Long>, Lag<Long> {
+            @Override
+            public CursorCodec<Long> cursors() {
+                return CursorCodec.number();
+            }
+
+            @Override
+            public Long beginning(String partition) {
+                return 0L;
+            }
+
+            @Override
+            public Page<String, Long> read(String partition, Long cursor, int max) {
+                return Page.empty(cursor);
+            }
+
+            @Override
+            public long behind(String partition, Long cursor) {
+                lagCalls.incrementAndGet();
+                return 42L;
+            }
+        }
+
+        try (Feeds node = Feeds.builder(tester.dataSource())
+                .spec(FeedSpec.named("laggy").from(new LagSource()).forEach((_, _) -> {}))
+                .readInBackground(false).build()) {
+            node.start();
+
+            MeterRegistry disabledReg = new SimpleMeterRegistry();
+            try (FeedMetrics disabled = new FeedMetrics(node, Duration.ofHours(1), Duration.ZERO)) {
+                disabled.bindTo(disabledReg);
+                disabled.refresh();
+                assertThat(lagCalls.get()).isZero();
+                assertThat(disabledReg.find(FeedMetrics.LAG).gauges()).isEmpty();
+                assertThat(disabledReg.get(FeedMetrics.DEAD_LETTERS).tag("feed", "laggy").gauge().value()).isZero();
+            }
+
+            MeterRegistry throttledReg = new SimpleMeterRegistry();
+            try (FeedMetrics throttled = new FeedMetrics(node, Duration.ofHours(1), Duration.ofHours(1))) {
+                throttled.bindTo(throttledReg);
+                throttled.refresh();
+                assertThat(lagCalls.get()).isEqualTo(1);
+                assertThat(throttledReg.get(FeedMetrics.LAG).tag("feed", "laggy").gauge().value()).isEqualTo(42.0);
+
+                throttled.refresh();
+                assertThat(lagCalls.get()).as("lag is not re-queried before lagInterval elapses").isEqualTo(1);
+                assertThat(throttledReg.get(FeedMetrics.LAG).tag("feed", "laggy").gauge().value()).isEqualTo(42.0);
+            }
+        }
     }
 }

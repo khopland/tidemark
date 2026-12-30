@@ -24,6 +24,6 @@ public class TidemarkMetricsAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     FeedMetrics feedMetrics(Feeds feeds, TidemarkProperties properties) {
-        return new FeedMetrics(feeds, properties.metrics().interval());
+        return new FeedMetrics(feeds, properties.metrics().interval(), properties.metrics().lagInterval());
     }
 }

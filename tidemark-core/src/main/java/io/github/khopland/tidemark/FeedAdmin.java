@@ -2,11 +2,24 @@ package io.github.khopland.tidemark;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
-
+import java.util.Objects;
 
 /** Operates the feeds of an application by name, for dashboards and the like. Get it from {@link Feeds#admin()}. */
 public final class FeedAdmin {
+
+    /**
+     * What {@link #snapshot} read.
+     *
+     * @param at the clock of the database when it was read
+     */
+    public record Snapshot(Instant at, List<FeedStatus> statuses) {
+        public Snapshot {
+            Objects.requireNonNull(at, "at");
+            statuses = List.copyOf(statuses);
+        }
+    }
 
     private final Feeds feeds;
     private final Feeds.Running running;
@@ -37,8 +50,27 @@ public final class FeedAdmin {
      * to tell them are unknown.
      */
     public List<FeedStatus> statuses() {
-        List<String> names = feeds.feeds().stream().map(Feed::name).toList();
-        return Feed.statuses(feeds.feeds(), store.rows(names), store.countDeadLetters(names), Feed.LAG_TIMEOUT);
+        return snapshot(true).statuses();
+    }
+
+    /**
+     * The status of every feed, and the clock of the database, in one round trip.
+     *
+     * @param withLag whether to ask the sources for their lag too, as {@link #statuses()} does. It is unknown otherwise
+     */
+    public Snapshot snapshot(boolean withLag) {
+        return snapshot(feeds.feeds(), withLag);
+    }
+
+    /** The same for some of the feeds. */
+    public Snapshot snapshot(Collection<String> names, boolean withLag) {
+        return snapshot(names.stream().<Feed<?>>map(feeds::require).toList(), withLag);
+    }
+
+    private Snapshot snapshot(List<Feed<?>> of, boolean withLag) {
+        FeedStore.StatusData data = store.statusData(of.stream().map(Feed::name).toList());
+        return new Snapshot(data.now(),
+            Feed.statuses(of, data.rows(), data.deadLetters(), withLag ? Feed.LAG_TIMEOUT : Duration.ZERO));
     }
 
     /**

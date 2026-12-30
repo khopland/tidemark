@@ -111,8 +111,11 @@ tidemark:
 | `tidemark.lease` | `30s` | How long a partition stays with a node that has died |
 | `tidemark.shutdown-timeout` | `30s` | How long pages may take to finish when the application stops |
 | `tidemark.keeper-interval` | `1m` | How often to look for new partitions, and delete what is old |
+| `tidemark.wake-mode` | `POLL_ONLY` | `AUTO_LISTEN` for nodes that tell each other of changes, for one more connection each |
+| `tidemark.max-idle-wait` | `1s` | How long a node sleeps at most when nothing is due, and so how long it can take to notice what others changed; see [cost](feeds.md#cost) |
 | `tidemark.metrics.enabled` | `true` | Whether there are gauges |
 | `tidemark.metrics.interval` | `15s` | How long to wait before they are read again |
+| `tidemark.metrics.lag-interval` | as `metrics.interval` | How long to wait before the sources are asked for their lag again. `0s` for never |
 
 `defaults.*` and `feeds.<name>.*` take the options of [`FeedOptions`](feeds.md#the-handler): `page-size`, `poll-interval`,
 `concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `retry-backoff`, `max-retry-backoff`,

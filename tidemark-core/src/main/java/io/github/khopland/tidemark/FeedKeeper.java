@@ -107,7 +107,9 @@ final class FeedKeeper {
 
     /** Creates what is new of every feed, and then throws the first failure. */
     void createAll() {
-        eachThenThrow(feeds, feed -> create(feed, feed.partitions()));
+        Map<String, List<FeedRow>> rows = store.rows(feeds.stream().map(Feed::name).toList()).stream()
+            .collect(Collectors.groupingBy(FeedRow::feed));
+        eachThenThrow(feeds, feed -> create(feed, feed.partitions(), rows.getOrDefault(feed.name(), List.of())));
     }
 
     private static <T> void eachThenThrow(Collection<T> items, Consumer<T> action) {
@@ -130,8 +132,12 @@ final class FeedKeeper {
 
     /** Creates the partitions that are new, which are due at once, and has those read again that had gone. */
     void create(Feed<?> feed, Collection<String> partitions) {
-        Map<String, FeedRow> rows = store.rows(List.of(feed.name())).stream()
-            .collect(Collectors.toMap(FeedRow::partition, Function.identity()));
+        create(feed, partitions, store.rows(List.of(feed.name())));
+    }
+
+    /** Asks the database for nothing if {@code found}, the rows of the feed, has all that the source has. */
+    private void create(Feed<?> feed, Collection<String> partitions, List<FeedRow> found) {
+        Map<String, FeedRow> rows = found.stream().collect(Collectors.toMap(FeedRow::partition, Function.identity()));
         List<FeedStore.Start> starts = new ArrayList<>();
         try {
             eachThenThrow(partitions, partition -> {
@@ -142,7 +148,13 @@ final class FeedKeeper {
             });
         } finally {
             store.create(starts);
-            store.unpark(feed.name(), partitions);
+            List<String> parked = partitions.stream().filter(partition -> {
+                FeedRow row = rows.get(partition);
+                return row != null && row.parked();
+            }).toList();
+            if (!parked.isEmpty()) {
+                store.unpark(feed.name(), parked);
+            }
         }
     }
 

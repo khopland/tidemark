@@ -32,6 +32,7 @@ import io.github.khopland.tidemark.FeedAdmin;
 import io.github.khopland.tidemark.FeedEvent;
 import io.github.khopland.tidemark.FeedException;
 import io.github.khopland.tidemark.FeedExtension;
+import io.github.khopland.tidemark.FeedStatus;
 import io.github.khopland.tidemark.PartitionStatus;
 
 import org.jspecify.annotations.Nullable;
@@ -493,8 +494,8 @@ final class FeedLogs {
         }
         FeedAdmin admin = adminSupplier.get();
         List<PartitionStatus> partitions = new ArrayList<>(readers.size());
-        for (String reader : readers) {
-            List<PartitionStatus> found = admin.feed(reader).status().partitions();
+        for (FeedStatus status : admin.snapshot(readers, false).statuses()) {
+            List<PartitionStatus> found = status.partitions();
             if (found.isEmpty()) {
                 return 0;
             }
