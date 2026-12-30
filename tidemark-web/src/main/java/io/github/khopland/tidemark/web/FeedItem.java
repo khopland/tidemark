@@ -1,6 +1,7 @@
 package io.github.khopland.tidemark.web;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
@@ -9,21 +10,38 @@ import org.jspecify.annotations.Nullable;
  * An entry of an Atom, RSS or JSON Feed document. Its time places it in the feed. An entry that is updated gets a later
  * time, and is read again.
  *
- * @param id        unique in its feed: Atom's {@code id}, RSS's {@code guid} (or its {@code link}), JSON Feed's {@code id}
- * @param time      when it was last updated, or published if the feed says nothing of updates: Atom's {@code updated}, RSS's
- *                  {@code pubDate} (or Dublin Core's {@code date}), JSON Feed's {@code date_modified} or
- *                  {@code date_published}. Items are read in order of it
- * @param published when it was first published, if the feed says
- * @param title     its title, as text
- * @param link      the page it links to, resolved against the feed's address
- * @param summary   Atom's {@code summary}, RSS's {@code description}, JSON Feed's {@code summary}
- * @param content   Atom's {@code content}, RSS's {@code content:encoded}, JSON Feed's {@code content_html} or
- *                  {@code content_text}
- * @param raw       the entry as the document wrote it: an Atom {@code entry} or RSS {@code item} element as XML, with the
- *                  namespaces it uses declared, or a JSON Feed item as JSON. Read extensions from here
+ * @param id         unique in its feed: Atom's {@code id}, RSS's {@code guid} (or its {@code link}), JSON Feed's {@code id}
+ * @param time       when it was last updated, or published if the feed says nothing of updates: Atom's {@code updated}, RSS's
+ *                   {@code pubDate} (or Dublin Core's {@code date}), JSON Feed's {@code date_modified} or
+ *                   {@code date_published}. Items are read in order of it
+ * @param published  when it was first published, if the feed says
+ * @param title      its title, as text
+ * @param link       the page it links to, resolved against the feed's address
+ * @param summary    Atom's {@code summary}, RSS's {@code description}, JSON Feed's {@code summary}
+ * @param content    Atom's {@code content} (preserving inner XML when the content contains child XML elements),
+ *                   RSS's {@code content:encoded}, JSON Feed's {@code content_html} or {@code content_text}
+ * @param raw        the entry as the document wrote it: an Atom {@code entry} or RSS {@code item} element as XML, with the
+ *                   namespaces it uses declared, or a JSON Feed item as JSON. Read extensions from here
+ * @param categories Atom {@code <category>} / RSS {@code <category>} tags carried by the entry
  */
-public record FeedItem(String id, Instant time, @Nullable Instant published, @Nullable String title, @Nullable String link,
-                       @Nullable String summary, @Nullable String content, String raw) {
+public record FeedItem(
+    String id,
+    Instant time,
+    @Nullable Instant published,
+    @Nullable String title,
+    @Nullable String link,
+    @Nullable String summary,
+    @Nullable String content,
+    String raw,
+    List<Category> categories
+) {
+
+    /** An Atom {@code <category term="..." scheme="..." label="..."/>} or RSS {@code <category>} tag. */
+    public record Category(String term, @Nullable String scheme, @Nullable String label) {
+        public Category {
+            Objects.requireNonNull(term, "term");
+        }
+    }
 
     public FeedItem {
         Objects.requireNonNull(time, "time");
@@ -31,11 +49,24 @@ public record FeedItem(String id, Instant time, @Nullable Instant published, @Nu
         if (id.isEmpty()) {
             throw new IllegalArgumentException("An item's id can't be empty");
         }
+        categories = categories == null ? List.of() : List.copyOf(categories);
+    }
+
+    /** Convenience constructor with empty {@link #categories}. */
+    public FeedItem(String id, Instant time, @Nullable Instant published, @Nullable String title, @Nullable String link,
+                    @Nullable String summary, @Nullable String content, String raw) {
+        this(id, time, published, title, link, summary, content, raw, List.of());
     }
 
     /** Where a read stops after this item: its time and id. */
     public ItemCursor cursor() {
         return new ItemCursor(time, id);
+    }
+
+    /** True when any {@link #categories} entry has {@link Category#term()} equal to {@code term}. */
+    public boolean hasCategory(String term) {
+        Objects.requireNonNull(term, "term");
+        return categories.stream().anyMatch(c -> term.equals(c.term()));
     }
 
     @Override
@@ -44,22 +75,26 @@ public record FeedItem(String id, Instant time, @Nullable Instant published, @Nu
     }
 
     public FeedItem published(@Nullable Instant published) {
-        return new FeedItem(id, time, published, title, link, summary, content, raw);
+        return new FeedItem(id, time, published, title, link, summary, content, raw, categories);
     }
 
     public FeedItem title(@Nullable String title) {
-        return new FeedItem(id, time, published, title, link, summary, content, raw);
+        return new FeedItem(id, time, published, title, link, summary, content, raw, categories);
     }
 
     public FeedItem link(@Nullable String link) {
-        return new FeedItem(id, time, published, title, link, summary, content, raw);
+        return new FeedItem(id, time, published, title, link, summary, content, raw, categories);
     }
 
     public FeedItem summary(@Nullable String summary) {
-        return new FeedItem(id, time, published, title, link, summary, content, raw);
+        return new FeedItem(id, time, published, title, link, summary, content, raw, categories);
     }
 
     public FeedItem content(@Nullable String content) {
-        return new FeedItem(id, time, published, title, link, summary, content, raw);
+        return new FeedItem(id, time, published, title, link, summary, content, raw, categories);
+    }
+
+    public FeedItem categories(List<Category> categories) {
+        return new FeedItem(id, time, published, title, link, summary, content, raw, categories);
     }
 }

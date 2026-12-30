@@ -10,16 +10,16 @@ import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
 /**
- * An event of a {@link PublishedFeed}, as a {@link FeedSink} or {@link FeedFormat} gets it.
+ * An event of a feed, as a {@link FeedSink} or format gets it.
  *
- * @param feed        name of the published feed
+ * @param feed        name of the feed
  * @param position    place in the feed, from 1, in the order events were committed
  * @param id          stays the same when the event is delivered again, so consumers can drop repeats
  * @param key         what the event is about, such as an order id, or null
  * @param value       the event
  * @param contentType short content-type tag of {@code encoded}, such as {@code json}
- * @param encoded     the event as the {@link EventCodec} of its type stored it
- * @param headers     what the application said about it beside the event itself, see {@link PublishedFeed#withHeaders}
+ * @param encoded     the event as its codec stored it
+ * @param headers     what the application said about it beside the event itself
  * @param appendedAt  when the application appended it
  * @param publishedAt when it became readable; grows with {@code position}, and no two events share one
  * @param <E>         event type

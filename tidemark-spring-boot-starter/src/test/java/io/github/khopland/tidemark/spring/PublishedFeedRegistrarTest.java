@@ -1,7 +1,7 @@
 package io.github.khopland.tidemark.spring;
 
-import io.github.khopland.tidemark.Feeds;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.generate.DefaultGenerationContext;
@@ -42,7 +42,7 @@ class PublishedFeedRegistrarTest {
         try (AnnotationConfigApplicationContext ctx = context()) {
             ctx.addBeanFactoryPostProcessor(beans -> {
                 assertThat(beans.getBeanNamesForType(Scanned.class)).hasSize(1);
-                assertThat(beans.containsSingleton("feeds")).isFalse();
+                assertThat(beans.containsSingleton("publishedFeeds")).isFalse();
             });
             ctx.refresh();
         }
@@ -70,8 +70,8 @@ class PublishedFeedRegistrarTest {
     @Import(PublishedFeedRegistrar.class)
     static class Config {
         @Bean
-        Feeds feeds() {
-            return Feeds.builder(new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused")).build();
+        PublishedFeeds publishedFeeds() {
+            return PublishedFeeds.builder(new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused")).build();
         }
 
         @Bean

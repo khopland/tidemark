@@ -8,54 +8,45 @@ Read an external stream or queue on several nodes, or [publish feeds of your own
 A feed's position is stored in Postgres and moves in the same transaction as what your handler writes.
 
 ```java
-public class ReleasesFeed implements FeedHandler<FeedItem> {
-    @Override
-    public FeedSource source() {
-        return WebFeedSource.of("https://example.com/releases.atom");
-    }
+FeedSpec<FeedItem> releases = FeedSpec.named("releases")
+    .from(WebFeedSource.of("https://example.com/releases.atom"))
+    .filter(entry -> entry.value().title() != null)
+    .forEach((entry, ctx) -> ctx.update("""
+            INSERT INTO releases (id, title) VALUES (?, ?)
+            ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title""",
+        entry.value().id(), entry.value().title()));
 
-    @Override
-    public boolean accept(FeedItem item) {
-        return item.title() != null;
-    }
-
-    @Override
-    public void onEntry(FeedItem item, FeedContext ctx) throws SQLException {
-        try (PreparedStatement insert = ctx.connection().prepareStatement("""
-                INSERT INTO releases (id, title) VALUES (?, ?)
-                ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title""")) {
-            insert.setString(1, item.id());
-            insert.setString(2, item.title());
-            insert.executeUpdate();
-        }
-    }
-}
-
-Feeds feeds = Feeds.builder(dataSource).handler(new ReleasesFeed()).build();
+Feeds feeds = Feeds.builder(dataSource).spec(releases).build();
 feeds.start();
 ```
 
 A web feed gives an item again when it has been edited, so the statement has to be ready for a release it has.
 
-Run the same on every node, and `close()` the feeds when it stops. The name of the class, here `releases`, is the name of the
-feed, which its position is stored under. Give it another with `@FeedName`, for example before you rename the class.
+Run the same on every node, and `close()` the feeds when it stops. Pass a name with `FeedSpec.named("releases")`, or derive
+it from a class (optionally annotated with `@FeedName`) via `FeedSpec.of(ReleasesFeed.class)`.
 
-`start()` creates the tables, in the schema `tidemark` unless you set `schema(...)`. To do that with a tool of your own, set
-`migrateSchema(false)` and run what `FeedSchema.scripts(schema)` returns.
+`start()` creates the four core tables (`feed_schema_version`, `feed`, `feed_seen_key`, `feed_issue`) in the schema `tidemark`
+unless you set `schema(...)`. Publishing tables are only created if you add `tidemark-publish`. To manage migrations with a tool
+of your own, set `migrateSchema(false)` and run what `FeedSchema.scripts(schema)` (and `PublishSchema.scripts(schema)` if using
+`tidemark-publish`) returns.
 
-## The handler
+## Configuring a `FeedSpec`
 
 | Method | Purpose |
 |---|---|
-| `source()` | What to read; call `.map(...)` on a `CursorSource` or `AckSource` to transform entries without losing source capabilities |
-| `onEntry`, `onPage` | Handle one entry or a whole page, with `ctx.connection()` for SQL in the transaction of the page |
-| `accept`, `filterPage` | Drop entries in memory before database work; override `filterPage` when filtering needs the whole page at once |
-| `dedupKey` | Skip entries already seen, either permanently across pages (`DedupScope.PERSISTENT`, default, kept for `dedupRetention`) or per backward pass (`DedupScope.RUN`, crash-safe in Postgres and cleared when the pass completes) |
-| `direction` | `FORWARD` (default), `FORWARD_ONCE`, `BACKWARD` (continuous: each poll scans newest-to-oldest down to the previous high-water mark), `BACKWARD_ONCE` (one-shot backward pass), or `BACKWARD_THEN_FORWARD`; backward modes need a `ReverseCursorSource` |
+| `from(source)` | What to read; call `.map(...)` on a `CursorSource` or `AckSource` to transform entries without losing source capabilities |
+| `forEach`, `forEachPage`, `onEntry`, `onPage`, `route`, `to` | Handle one entry or a whole page, return a sealed `Outcome`, route by predicate, or push to a `FeedSink`; use `ctx.connection()` / `ctx.update(...)` / `ctx.batchUpdate(...)` / `ctx.copyIn(...)` for SQL in the page's transaction |
+| `filter`, `filterPage`, `coalesceBy` | Drop or coalesce entries in memory before database work |
+| `dedupBy` | Skip entries already seen, either permanently across pages (`DedupScope.PERSISTENT`, default, kept for `dedupRetention`) or per backward pass (`DedupScope.RUN`, crash-safe in Postgres and cleared when the pass completes) |
+| `direction` | `FORWARD` (default), `FORWARD_ONCE`, `BACKWARD` (continuous: each poll scans newest-to-oldest down to the previous high-water mark), `BACKWARD_ONCE` (one-shot backward pass), or `BACKWARD_THEN_FORWARD`; backward modes need a `ReverseCursorSource`. Check `ctx.isBackward()` to distinguish the backward and forward phases |
+| `startAt`, `initialPosition` | Start new partitions at `StartAt.OLDEST`, `StartAt.LATEST`, or a seeded `Position` (never overwrites an existing cursor on restart) |
 | `stopWhen` | End the pass at the first matching entry |
 | `onDeadLetter` | Handle a skipped poison entry on a `CursorSource` inside the commit transaction, after its savepoint rolls back |
-| `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying. A poll that a shutdown interrupts is no failure |
-| `configure` | `pageSize` (500), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryBackoff` (1 s, doubling up to 5 min) |
+| `onResetTx` | Run SQL on the reset transaction (for example truncating a projection table) atomically with `FeedClient.reset()` |
+| `shadowOf`, `dryRunRollback` | Shadow another Tidemark feed or an external legacy feed name, record diffs automatically, and optionally roll back application writes until `promoteShadow(...)` flips the persisted `shadow_promoted` flag |
+| `keyBy`, `parallelLanes`, `commitLanes`, `onKeyError`, `mapAsync` | Parallel per-key enrichment outside the DB transaction, parallel key-sharded commit lanes, and `KeyErrorPolicy.PARK_KEY` |
+| `stopOnError`, `classifyErrors` | Classify transient vs poison errors, or auto-pause the failing partition on fatal errors |
+| `options(...)` | `pageSize` (500), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryBackoff` (1 s, doubling up to 5 min) |
 
 A page is one transaction, and a partition
 reads on, page after page, until it has caught up. Larger pages are faster, but set a smaller `pageSize` if the handler is
@@ -100,7 +91,9 @@ Dead letters are kept for 90 days, or until the feed is reset or sought to the b
 | Module | Sources |
 |---|---|
 | `tidemark-core` | `JdbcFeedSource` (a database table), `PartitionedSource` (partitions that come and go, each with a source of its own) |
-| `tidemark-web` | `WebFeedSource` (Atom, RSS and JSON Feed), `AtomArchiveSource` (RFC 5005 archives), `PublishedFeedSource` (what another application publishes with this library), `LogSource` (NDJSON and JSON text sequences, in a file or over HTTP), `SseSource` (server-sent events) and `HttpApiSource` (any HTTP API) |
+| `tidemark-publish` | `PublishedFeeds` (`fromPublished(...)` / `topic(...)` for local Postgres published feeds) |
+| `tidemark-cdc` | `PostgresCdcSource` (PostgreSQL logical replication via `pgoutput`) |
+| `tidemark-web` | `WebFeedSource` (Atom, RSS and JSON Feed), `AtomArchiveSource` (RFC 5005 and custom rel archives), `AtomHopperSource` (Atom Hopper `?marker=&direction=`), `AtomOffsetSource` (linked-upper and named-upper numeric Atom offset feeds), `PublishedFeedSource` (what another application publishes with `tidemark-publish`), `LogSource` (NDJSON and JSON text sequences, in a file or over HTTP), `SseSource` (server-sent events), `HttpApiSource` (any HTTP API, with builder support for reverse/latest/bounded/lag), and `FeedHttp` (standalone safe HTTP helper for custom sources) |
 | `tidemark-kafka` | `KafkaSource` |
 | `tidemark-test` | `MemoryFeed`, `MemoryQueue`, `MemoryPubSub` and test kits for your own sources |
 
@@ -181,8 +174,14 @@ HttpTransport transport = request -> {
 - **Return the body as a stream**, without reading it first. An `SseSource` may read one that never ends.
 - `HttpOption.timeout`, `maxSize` and `header` work with any client.
 
-For RFC 5005 sequential archives (`prev-archive` / `next-archive` links), use `AtomArchiveSource.of(headUri)`. It walks
-both forward and backward (`ReverseCursorSource`) and supports `SeeksToLatest` and `Bounded` replay.
+For RFC 5005 sequential archives (`prev-archive` / `next-archive` links), use `AtomArchiveSource.of(headUri)` — call
+`.linkRels("previous", "next")` for archives using custom link relations, and `.notFoundAsEmpty()` when HTTP 404 means an
+empty archive. It walks both forward and backward (`ReverseCursorSource`) and supports `SeeksToLatest` and `Bounded` replay.
+For Atom Hopper feeds (`?marker=&direction=forward|backward&limit=`), use `AtomHopperSource.of(endpoint)`. For numeric
+offset-based Atom feeds, use `AtomOffsetSource.withLinkedUpperOffset(baseUrl)` or `AtomOffsetSource.withNamedUpperOffset(baseUrl)`.
+`FeedItem` exposes parsed `<category>` tags (`categories()`, `hasCategory(term)`) and preserves inline XML inside `<content>`.
+For custom JSON or REST cursor feeds, use `HttpApiSource.builder(...)` (optionally wiring `backward`, `latest`, `bounded`, `lag`,
+`accept`, and `notFoundAsEmpty`), or `FeedHttp` inside your own `CursorSource`.
 
 To copy a feed from one application to another over HTTP, serve a published feed with `SequenceJsonFormat.of()` and read it with
 `PublishedFeedSource.of(endpoint, Payload.class)`. That pair supports forward and backward paging, bounds, time seek and
@@ -239,13 +238,11 @@ feeds.of(ReleasesFeed.class).pause("broker maintenance", "kari");
 feeds.of(ReleasesFeed.class).partition("eu").seek(Position.at(yesterday));
 ```
 
-- **Control:** `pause` (with a reason), `resume`, `pollNow`, `complete`, `reset`, `clearDeduplicationKeys`, `skipFailing`
+- **Control:** `pause` (with a reason), `resume`, `pollNow`, `complete`, `reset` (runs `onResetTx` atomically), `clearDeduplicationKeys`, `skipFailing`
 - **Passed by:** `deadLetters`, `retryDeadLetter`, `retryDeadLetters`, `discardDeadLetter`; see [dead letters](#dead-letters)
-- **Position:** `seek(Position)`, where a position is `Position.BEGINNING`, `CURRENT`, `LATEST`, `Position.at(time)` or
-  `Position.cursor(text)`
+- **Position:** `seek(Position)` and `seedIfAbsent(Position)` (seeds an untouched partition once without overwriting progress), where a position is `Position.BEGINNING`, `CURRENT`, `LATEST`, `Position.at(time)` or `Position.cursor(text)`
 - **Look without moving:** `peek`, `peekBackward`, `status`, `history` (the latest 100 actions)
-- **Run again:** `replay` from one position to another, `cancelReplay` and `replays`, and `inject` to run entries of your
-  own through the handler
+- **Run again:** `replay` and `replayParallel` from one position to another, `cancelReplay` and `replays`, and `inject` to run entries of your own through the handler
 
 `feeds.admin().statuses()` reads the status of every feed.
 
@@ -285,26 +282,38 @@ else, pass a `FeedObserver` to the builder.
 
 ## Publishing a feed
 
+Feed publishing lives in the optional **`tidemark-publish`** module (`io.github.khopland.tidemark.publish`), so applications
+that only consume feeds never create publishing tables (`feed_log`, `feed_event`, `feed_event_seq`, `feed_publish_schema_version`).
+
 A published feed goes the other way: your code appends events, and configuration decides where they go. Code that appends
 only knows the feed's interface, so you can add Kafka, Atom or JSON Feed later without touching it:
 
 ```java
 public interface OrderEvents extends PublishedFeed<OrderEvent> {}
 
-Feeds feeds = Feeds.builder(dataSource)
+PublishedFeeds publishing = PublishedFeeds.builder(dataSource)
     .codecs(new JacksonEventCodecs())                                       // events as JSON; needs Jackson 3
     .publish(FeedPublication.of(OrderEvents.class)
         .to("kafka", KafkaSink.topic("orders", "kafka:9092"))               // tidemark-kafka
         .serve("/feeds/orders.atom", AtomFormat.of("Orders", this::toItem)) // tidemark-web
-        .retention(Duration.ofDays(30)))                                    // default 7 days
+        .retention(Duration.ofDays(30)))                                    // default 7 days; or .keepForever()
     .build();
-OrderEvents orderEvents = feeds.publisher(OrderEvents.class);
+
+Feeds feeds = Feeds.builder(dataSource)
+    .extension(publishing)
+    .build();
+OrderEvents orderEvents = publishing.publisher(OrderEvents.class);
 feeds.start();
 ```
 
 Hand `orderEvents` to the code that appends. `start()` fails if you append to a feed that has no `FeedPublication`. The
 interface may have default methods that call `append`. In a unit test, pass a lambda:
 `new OrderService((key, event) -> events.add(event))`.
+
+To serve custom HTTP formats or legacy sequence/offset endpoints directly from a controller, use
+`PublishedFeedReader<OrderEvent> reader = publishing.reader(OrderEvents.class)` (`readForward`, inclusive `readBackward`,
+`latestPosition`, `trimmedPosition`, `positionAt`, `behind`). To consume a published feed locally inside the same database
+with independent cursors, use `publishing.fromPublished("consumer-name", OrderEvents.class)`.
 
 Without `codecs`, events can be `String` or `byte[]`. Implement `EventCodecs` for anything else.
 
@@ -334,13 +343,13 @@ orderEvents.withHeaders(Map.of("type", "OrderPaid")).append(order.id(), event);
 What every event should have, such as the trace it belongs to, is set once, and the code that appends needn't know:
 
 ```java
-Feeds.builder(dataSource).eventHeaders(() -> Map.of("traceparent", tracing.current()))
+PublishedFeeds.builder(dataSource).eventHeaders(() -> Map.of("traceparent", tracing.current()))
 ```
 
 Headers follow the event to `FeedEvent.headers()` in sinks and formats, to the headers of a Kafka record, and through
 `SequenceJsonFormat` to `PublishedEntry.headers()`. Names that begin with `tidemark-` are taken.
 
-A bare `append(...)` throws in a `FeedHandler`, where the event would be repeated if the page is handled again.
+A bare `append(...)` throws in a feed handler, where the event would be repeated if the page is handled again.
 
 ### Sinks
 
@@ -349,7 +358,7 @@ header in Kafka, stays the same when an event is sent again.
 
 Each sink is a feed of its own named `<feed>-to-<name>`, such as `order-events-to-kafka`. It has its own position, retries
 and settings (`overrideFeedOptions("order-events-to-kafka", ...)`), and you operate it with
-`feeds.sink(OrderEvents.class, "kafka")`. One that is down holds back neither your code nor the other sinks. A new sink
+`publishing.sink(feeds, OrderEvents.class, "kafka")`. One that is down holds back neither your code nor the other sinks. A new sink
 starts with the oldest event kept, or at the next one with `StartAt.LATEST`.
 
 For another system, implement `FeedSink`. It has one required method, `send(List<FeedEvent<E>>)`.
@@ -363,7 +372,7 @@ checks, here with the JDK's server:
 ```java
 server.createContext("/feeds/", exchange -> {
     URI address = URI.create("https://example.com" + exchange.getRequestURI()); // as the reader sees it
-    FeedResponse response = feeds.serve(address.getPath(), address, exchange.getRequestHeaders().getFirst("If-None-Match")).orElseThrow();
+    FeedResponse response = publishing.serve(address.getPath(), address, exchange.getRequestHeaders().getFirst("If-None-Match")).orElseThrow();
     exchange.getResponseHeaders().set("ETag", response.etag());
     exchange.getResponseHeaders().set("Content-Type", response.contentType());
     exchange.sendResponseHeaders(response.status(), response.body().length == 0 ? -1 : response.body().length);
@@ -382,8 +391,9 @@ implement `FeedFormat`; `tidemark-web` has `AtomFormat`, `JsonFeedFormat`, and `
 Every sink and document sees the events in the order they were committed. An event from a slow transaction comes late, but
 is never missed.
 
-Events are deleted when their retention is over, even if a sink has not sent them. That sink then stops with an error
-instead of skipping them; `seek(Position.BEGINNING)` lets it go on with the oldest event left.
+Events are deleted when their retention is over (unless you configure `.keepForever()` / `.retention(null)` for an unbounded
+event log), even if a sink has not sent them. That sink then stops with an error instead of skipping them;
+`seek(Position.BEGINNING)` lets it go on with the oldest event left.
 
 With `keepUntilSent(true)`, events that are too old stay until every sink has sent them, so a sink that is down for longer than
 the retention loses nothing. The table then grows until the sink is back, or you `complete()` its feed, so watch its lag. If

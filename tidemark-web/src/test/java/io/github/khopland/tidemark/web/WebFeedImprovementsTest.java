@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedPage;
+import io.github.khopland.tidemark.publish.FeedPage;
 import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.Page;
 

@@ -6,8 +6,8 @@ import java.util.Objects;
 
 import javax.sql.DataSource;
 
-import io.github.khopland.tidemark.PublishedFeed;
-import io.github.khopland.tidemark.TransactionBinding;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.TransactionBinding;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.datasource.ConnectionHolder;

@@ -6,9 +6,9 @@ import java.util.List;
 
 import javax.sql.DataSource;
 
-import io.github.khopland.tidemark.FeedPublication;
-import io.github.khopland.tidemark.PublishedFeed;
-import io.github.khopland.tidemark.TransactionBinding;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.TransactionBinding;
 import io.github.khopland.tidemark.test.TestDatabase;
 
 import org.junit.jupiter.api.AfterEach;
@@ -46,7 +46,7 @@ final class SpringTransactionBindingTest {
     private final ApplicationContextRunner app = new ApplicationContextRunner()
         .withInitializer(ctx -> AutoConfigurationPackages.register(
             (BeanDefinitionRegistry) ctx.getBeanFactory(), getClass().getPackageName()))
-        .withConfiguration(AutoConfigurations.of(TidemarkAutoConfiguration.class))
+        .withConfiguration(AutoConfigurations.of(TidemarkPublishAutoConfiguration.class, TidemarkAutoConfiguration.class))
         .withBean("dataSource", DataSource.class, database::dataSource, definition -> definition.setDestroyMethodName(""))
         .withUserConfiguration(Config.class);
 

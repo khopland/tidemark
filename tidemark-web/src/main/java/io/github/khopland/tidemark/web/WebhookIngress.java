@@ -7,7 +7,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
 
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeed;
 
 import org.jspecify.annotations.Nullable;
 

@@ -111,12 +111,43 @@ public final class FeedClient<E> {
     }
 
     /**
-     * Starts over as if new: forgets the deduplication keys and the dead letters, calls {@link FeedSpec#onReset}, and resumes what is
-     * paused, each partition too when the whole feed is reset.
+     * Seeds missing partitions (or those without a cursor yet) at {@code to}, without overwriting any
+     * partition that already has a saved cursor. Safe to call on every application startup when
+     * migrating cursors from a legacy feed table.
+     *
+     * @return {@code true} if at least one partition was seeded
+     */
+    public boolean seedIfAbsent(Position to) {
+        Objects.requireNonNull(to, "to");
+        List<String> targets = partitions();
+        feeds.keeper().create(feed, targets);
+        List<FeedStore.Start> starts = targets.stream().map(p -> feed.from(p, locate(p, to))).toList();
+        return store.seed(feed.name(), partition, starts, to.toString()) > 0;
+    }
+
+    /**
+     * Starts over as if new: forgets the deduplication keys and the dead letters, runs {@link FeedSpec#onResetTx}
+     * inside the same transaction, calls {@link FeedSpec#onReset}, and resumes what is paused, each partition too
+     * when the whole feed is reset.
      */
     public void reset() {
         List<String> partitions = partitions();
-        move(partitions.stream().map(feed::start).toList(), true, "RESET", feed.direction().startsBackward() ? "latest" : "beginning");
+        FeedSpec.ResetHandler txReset = feed.onResetTx();
+        Db.Work<@Nullable Void> txWork = txReset == null ? null : conn -> {
+            for (String p : partitions) {
+                try {
+                    txReset.onReset(p, conn);
+                } catch (java.sql.SQLException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new FeedException("Transactional onReset failed for " + feed.name() + "/" + p, e);
+                }
+            }
+            return null;
+        };
+        store.seek(feed.name(), partition, partitions.stream().map(p -> feed.start(p, false)).toList(), true,
+            "RESET", feed.direction().startsBackward() ? "latest" : "beginning", txWork);
+        pollNow();
         partitions.forEach(feed::onReset);
         List<FeedRow> paused = store.rows(List.of(feed.name())).stream()
             .filter(row -> row.pausedAt() != null && !row.isReplay() && (partition == null || partition.equals(row.partition()))).toList();
@@ -127,9 +158,6 @@ public final class FeedClient<E> {
     }
 
     private void move(List<FeedStore.Start> to, boolean forget, String action, String detail) {
-        if (forget) {
-            store.clearParkedKeys(feed.name(), partition);
-        }
         store.seek(feed.name(), partition, to, forget, action, detail);
         pollNow();
     }
@@ -225,7 +253,7 @@ public final class FeedClient<E> {
 
     /**
      * Runs entries through the feed's filter, deduplication and handler as if its source had returned them, without
-     * moving its position. To publish a feed of your own, see {@link PublishedFeed#append}.
+     * moving its position.
      *
      * @return how many were handled
      */

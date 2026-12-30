@@ -44,6 +44,24 @@ final class FeedSchemaTest {
     }
 
     @Test
+    void coreSchemaCreatesOnlyCoreTablesWithoutPublishing() throws Exception {
+        try (TestDatabase database = TestDatabase.empty();
+             Feeds feeds = Feeds.builder(database.dataSource()).build()) {
+            feeds.start();
+            List<String> tables = new ArrayList<>();
+            try (var conn = database.dataSource().getConnection();
+                 var ps = conn.prepareStatement(
+                     "SELECT tablename FROM pg_tables WHERE schemaname = 'tidemark' ORDER BY tablename");
+                 var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    tables.add(rs.getString(1));
+                }
+            }
+            assertThat(tables).containsExactly("feed", "feed_issue", "feed_schema_version", "feed_seen_key");
+        }
+    }
+
+    @Test
     void theScriptsAreForTheSchemaAskedFor() {
         assertThat(FeedSchema.scripts("orders")).allSatisfy(script -> assertThat(script.sql()).contains("\"orders\".feed_")
             .doesNotContain("tidemark."));

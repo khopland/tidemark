@@ -44,9 +44,9 @@ final class FeedPollerAckTest {
         }
         store = new FeedStore(new Db(tester.dataSource(), "tidemark", () -> Duration.ZERO));
         store.create(List.of(FeedStore.Start.feed("acked", false), new FeedStore.Start("acked", LANE, null, null, null, false, null, null)));
-        feed = new Feed<>("acked", ackedSpec(), FeedOptions.builder().build(), null);
+        feed = new Feed<>("acked", ackedSpec(), FeedOptions.builder().build(), false);
         feed.partitions();
-        poller = new FeedPoller(() -> true, tester.dataSource(), store, FeedObserver.NOOP, Map.of(), null);
+        poller = new FeedPoller(() -> true, tester.dataSource(), store, FeedObserver.NOOP, Map.of());
     }
 
     private static Object invoke(java.lang.reflect.Method method, Object target, Object[] args) throws Throwable {
@@ -140,8 +140,8 @@ final class FeedPollerAckTest {
 
     @Test
     void aCommitThatFailsIsNotBlamedOnTheEntry() throws Exception {
-        feed = new Feed<>("acked", ackedSpec(), FeedOptions.builder().poisonPolicy(PoisonPolicy.DEAD_LETTER).build(), null);
-        poller = new FeedPoller(() -> true, failingFirstCommit(tester.dataSource()), store, FeedObserver.NOOP, Map.of(), null);
+        feed = new Feed<>("acked", ackedSpec(), FeedOptions.builder().poisonPolicy(PoisonPolicy.DEAD_LETTER).build(), false);
+        poller = new FeedPoller(() -> true, failingFirstCommit(tester.dataSource()), store, FeedObserver.NOOP, Map.of());
         onEntry = this::handle;
         queue.waiting.add("a");
         poll();

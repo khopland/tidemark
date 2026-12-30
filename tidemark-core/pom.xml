@@ -11,7 +11,7 @@
 
   <artifactId>tidemark-core</artifactId>
   <name>Tidemark Core</name>
-  <description>Reads feeds on several nodes, with the position in Postgres, and publishes feeds of your own.</description>
+  <description>Reads feeds on several nodes, with the position in Postgres.</description>
 
   <properties>
     <tidemark.module.name>io.github.khopland.tidemark</tidemark.module.name>
@@ -29,11 +29,6 @@
     <dependency>
       <groupId>org.jspecify</groupId>
       <artifactId>jspecify</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>tools.jackson.core</groupId>
-      <artifactId>jackson-databind</artifactId>
-      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>

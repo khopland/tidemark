@@ -20,15 +20,16 @@ import java.util.stream.LongStream;
 
 import io.github.khopland.tidemark.FeedEvent;
 import io.github.khopland.tidemark.FeedException;
-import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedSink;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.Position;
-import io.github.khopland.tidemark.PublishedFeed;
 import io.github.khopland.tidemark.StartAt;
-import io.github.khopland.tidemark.TransactionBinding;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
+import io.github.khopland.tidemark.publish.TransactionBinding;
 import io.github.khopland.tidemark.source.FeedSource;
 
 import org.jspecify.annotations.Nullable;
@@ -87,25 +88,29 @@ final class PublishedFeedTest {
     private final AtomicReference<String> feedHandlerError = new AtomicReference<>();
 
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(builder -> builder
+    final FeedTester tester = FeedTester.of((builder, ds) -> builder
         .schema("orders_q")
         .keeperInterval(Duration.ofMillis(50))
-        .transactions(work -> TRANSACTION.isBound() && TRANSACTION.get().join(work))
-        .eventHeaders(() -> trace.get())
-        .publish(FeedPublication.of(OrderEvents.class)
-            .to("a", a)
-            .to("b", b)
-            .to("new", onlyNew, StartAt.LATEST)
-            .retention(Duration.ofDays(1)))
+        .extension(PublishedFeeds.builder(ds)
+            .transactions(work -> TRANSACTION.isBound() && TRANSACTION.get().join(work))
+            .eventHeaders(() -> trace.get())
+            .publish(FeedPublication.of(OrderEvents.class)
+                .to("a", a)
+                .to("b", b)
+                .to("new", onlyNew, StartAt.LATEST)
+                .retention(Duration.ofDays(1)))
+            .build())
         .overrideFeedOptions(RELAY_A, o -> o.pageSize(2))
         .spec(inboundFeed()));
     private Feeds feeds;
+    private PublishedFeeds published;
     private OrderEvents orderEvents;
 
     @BeforeEach
     void publisher() {
         feeds = tester.feeds();
-        orderEvents = feeds.publisher(OrderEvents.class);
+        published = feeds.extension(PublishedFeeds.class).orElseThrow();
+        orderEvents = published.publisher(OrderEvents.class);
     }
 
     @Test
@@ -248,7 +253,7 @@ final class PublishedFeedTest {
             AtomicBoolean written = new AtomicBoolean();
             Future<?> serving = pool.submit(() -> {
                 while (!written.get()) {
-                    feeds.sink(OrderEvents.class, "b").partition(FeedSource.SINGLE).peek(Position.BEGINNING, 10); // numbers events as well
+                    published.sink(feeds, OrderEvents.class, "b").partition(FeedSource.SINGLE).peek(Position.BEGINNING, 10); // numbers events as well
                 }
             });
             while (writing.stream().anyMatch(f -> !f.isDone())) {
@@ -282,7 +287,7 @@ final class PublishedFeedTest {
         poll(RELAY_B);
         assertThat(b.values()).containsExactly("e1", "e2", "e3", "e4", "e5");
         assertThat(a.events).isEmpty();
-        PartitionStatus failing = feeds.sink(OrderEvents.class, "a").status().partitions().getFirst();
+        PartitionStatus failing = published.sink(feeds, OrderEvents.class, "a").status().partitions().getFirst();
         assertThat(failing.lastError()).contains("sink is down");
         assertThat(failing.lag()).isEqualTo(5);
 
@@ -290,19 +295,19 @@ final class PublishedFeedTest {
         pollUntil(RELAY_A, () -> a.events.size() >= 5 && errorOf("a") == null); // pages of 2
         assertThat(a.values()).containsExactly("e1", "e2", "e3", "e4", "e5");
         assertThat(a.events).extracting(FeedEvent::id).isEqualTo(b.events.stream().map(FeedEvent::id).toList());
-        assertThat(feeds.sink(OrderEvents.class, "a").status().partitions().getFirst().lag()).isZero();
+        assertThat(published.sink(feeds, OrderEvents.class, "a").status().partitions().getFirst().lag()).isZero();
     }
 
     @Test
     void sinksCanStartAtTheLatestEventAndBeReplayed() {
         // Another node appended these before this one first started the sink
         orderEvents.append(null, "old");
-        feeds.sink(OrderEvents.class, "new").reset();
+        published.sink(feeds, OrderEvents.class, "new").reset();
         orderEvents.append(null, "fresh");
         poll(RELAY_NEW);
         assertThat(onlyNew.values()).containsExactly("fresh");
 
-        feeds.sink(OrderEvents.class, "new").partition(FeedSource.SINGLE).replay(Position.cursor("0"), Position.cursor("1"));
+        published.sink(feeds, OrderEvents.class, "new").partition(FeedSource.SINGLE).replay(Position.cursor("0"), Position.cursor("1"));
         poll(RELAY_NEW);
         assertThat(onlyNew.values()).containsExactly("fresh", "old");
     }
@@ -322,10 +327,10 @@ final class PublishedFeedTest {
         assertThat(a.events).isEmpty();
         assertThat(errorOf("a"))
             .contains("Events 1 to 2 of published feed 'order-events' were deleted by its retention");
-        assertThatThrownBy(() -> feeds.sink(OrderEvents.class, "b").partition(FeedSource.SINGLE).replay(Position.cursor("0"), Position.cursor("3")))
+        assertThatThrownBy(() -> published.sink(feeds, OrderEvents.class, "b").partition(FeedSource.SINGLE).replay(Position.cursor("0"), Position.cursor("3")))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("oldest cursor left is 2");
 
-        feeds.sink(OrderEvents.class, "a").partition(FeedSource.SINGLE).seek(Position.BEGINNING);
+        published.sink(feeds, OrderEvents.class, "a").partition(FeedSource.SINGLE).seek(Position.BEGINNING);
         pollUntil(RELAY_A, () -> !a.events.isEmpty());
         assertThat(a.values()).containsExactly("e3");
     }
@@ -337,7 +342,7 @@ final class PublishedFeedTest {
         assertThat(b.events).extracting(FeedEvent::key).containsExactly("order-1");
         assertThat(b.values()).containsExactly("paid");
         assertThat(orderEvents).hasToString("PublishedFeed[order-events]").isEqualTo(orderEvents)
-            .isNotEqualTo(feeds.publisher(OrderEvents.class)).hasSameHashCodeAs(orderEvents);
+            .isNotEqualTo(published.publisher(OrderEvents.class)).hasSameHashCodeAs(orderEvents);
 
         List<String> collected = new ArrayList<>();
         OrderEvents inATest = (key, event) -> collected.add(key + " " + event);
@@ -345,14 +350,15 @@ final class PublishedFeedTest {
         inATest.on(null).append("order-3", "shipped");
         assertThat(collected).containsExactly("order-2 paid", "order-3 shipped");
 
-        assertThatThrownBy(() -> feeds.publisher(Unfinished.class))
+        assertThatThrownBy(() -> published.publisher(Unfinished.class))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("give paid(...) a body");
     }
 
     @Test
     void aFeedThatIsAppendedToButNotPublishedFailsTheStart() {
-        try (Feeds incomplete = Feeds.builder(tester.dataSource()).build()) {
-            incomplete.publisher(Unpublished.class); // the publication may still be registered
+        PublishedFeeds incompletePublished = PublishedFeeds.builder(tester.dataSource()).build();
+        try (Feeds incomplete = Feeds.builder(tester.dataSource()).extension(incompletePublished).build()) {
+            incompletePublished.publisher(Unpublished.class); // the publication may still be registered
             assertThatThrownBy(incomplete::start).hasStackTraceContaining("add a FeedPublication of Unpublished");
         }
     }
@@ -369,19 +375,19 @@ final class PublishedFeedTest {
 
     @Test
     void misuseIsExplained() {
-        assertThatThrownBy(() -> feeds.publisher(Unpublished.class))
+        assertThatThrownBy(() -> published.publisher(Unpublished.class))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("'unpublished' isn't published by this application")
             .hasMessageContaining("[order-events]");
         assertThatThrownBy(() -> orderEvents.append("a\0b", "x"))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("NUL");
-        assertThatThrownBy(() -> feeds.sink(OrderEvents.class, "a").inject(List.of()))
+        assertThatThrownBy(() -> published.sink(feeds, OrderEvents.class, "a").inject(List.of()))
             .isInstanceOf(UnsupportedOperationException.class);
         assertThatThrownBy(() -> FeedPublication.of(OrderEvents.class).to("a", a).to("a", b))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("already goes to 'a'");
         assertThatThrownBy(() -> FeedPublication.of(OrderEvents.class).to("No Spaces", a))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> Feeds.builder(tester.dataSource())
+        assertThatThrownBy(() -> PublishedFeeds.builder(tester.dataSource())
             .publish(FeedPublication.of(OrderEvents.class))
             .publish(FeedPublication.of(OrderEvents.class))
             .build()).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Duplicate published feed");
@@ -392,7 +398,7 @@ final class PublishedFeedTest {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline) {
             try {
-                feeds.sink(OrderEvents.class, "b").partition(FeedSource.SINGLE).peek(Position.cursor(Long.toString(position - 1)), 1);
+                published.sink(feeds, OrderEvents.class, "b").partition(FeedSource.SINGLE).peek(Position.cursor(Long.toString(position - 1)), 1);
             } catch (FeedException deleted) {
                 return;
             }
@@ -426,7 +432,7 @@ final class PublishedFeedTest {
     }
 
     private @Nullable String errorOf(String sink) {
-        return feeds.sink(OrderEvents.class, sink).status().partitions().getFirst().lastError();
+        return published.sink(feeds, OrderEvents.class, sink).status().partitions().getFirst().lastError();
     }
 
     /** A transaction that somebody else commits, and what was appended in it. */

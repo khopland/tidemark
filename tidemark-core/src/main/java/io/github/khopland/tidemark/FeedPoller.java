@@ -66,18 +66,16 @@ final class FeedPoller {
     private final FeedStore store;
     private final FeedObserver observer;
     private final Map<Class<?>, Function<FeedContext, ?>> contexts;
-    private final @Nullable FeedLogs logs;
 
     FeedPoller(
         BooleanSupplier running, DataSource dataSource, FeedStore store, FeedObserver observer,
-        Map<Class<?>, Function<FeedContext, ?>> contexts, @Nullable FeedLogs logs
+        Map<Class<?>, Function<FeedContext, ?>> contexts
     ) {
         this.running = running;
         this.dataSource = dataSource;
         this.store = store;
         this.observer = observer;
         this.contexts = contexts;
-        this.logs = logs;
     }
 
     /** How a turn ended, and the row as it was then. */
@@ -387,7 +385,7 @@ final class FeedPoller {
                             }
                             Entry<E> wrapped = feed.wrap(row, List.of(rawEntry)).getFirst();
                             List<Entry<E>> enriched = feed.runAsyncSteps(List.of(wrapped));
-                            Outcome outcome = feed.handle(enriched, new FeedContext(row, tx, contexts, logs));
+                            Outcome outcome = feed.handle(enriched, new FeedContext(row, tx, contexts, false));
                             switch (outcome) {
                                 case Outcome.Ok _, Outcome.Skip _ -> {
                                     tx.flush();
@@ -549,11 +547,12 @@ final class FeedPoller {
                         if (unseen.isEmpty()) {
                             continue;
                         }
-                        if (feed.isShadow()) {
+                        if (feed.isShadow() && !row.shadowPromoted()) {
                             recordShadowComparisons(unseen);
                         }
-                        FeedTx.@Nullable Mark dryRunMark = feed.isDryRunRollback() ? tx.mark() : null;
-                        Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts, logs));
+                        FeedTx.@Nullable Mark dryRunMark = feed.isDryRunRollback() && !row.shadowPromoted() ? tx.mark() : null;
+                        boolean backward = !row.isReplay() && feed.readsBackward(row.scanned());
+                        Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts, backward));
                         switch (outcome) {
                             case Outcome.Ok _ -> {
                                 tx.flush();
@@ -711,7 +710,8 @@ final class FeedPoller {
             }
             if (poison.decoded()) {
                 Entry<E> wrapped = feed.wrap(row, List.of(poison.entry())).getFirst();
-                feed.deadLetter(wrapped, cause, new FeedContext(row, tx, contexts, logs));
+                boolean backward = !row.isReplay() && feed.readsBackward(row.scanned());
+                feed.deadLetter(wrapped, cause, new FeedContext(row, tx, contexts, backward));
                 tx.flush();
             }
             keep(tx, poison, error);
@@ -749,14 +749,14 @@ final class FeedPoller {
             if (lease != null) {
                 lease.check();
             }
-            feed.sendIfExternalRelay(enriched);
             List<Entry<E>> unseen = unseen(tx, enriched, keepKeys);
             if (!unseen.isEmpty()) {
-                if (feed.isShadow()) {
+                if (feed.isShadow() && !row.shadowPromoted()) {
                     recordShadowComparisons(unseen);
                 }
-                FeedTx.@Nullable Mark dryRunMark = feed.isDryRunRollback() ? tx.mark() : null;
-                Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts, logs));
+                FeedTx.@Nullable Mark dryRunMark = feed.isDryRunRollback() && !row.shadowPromoted() ? tx.mark() : null;
+                boolean backward = !row.isReplay() && feed.readsBackward(row.scanned());
+                Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts, backward));
                 switch (outcome) {
                     case Outcome.Ok _ -> {
                         tx.flush();

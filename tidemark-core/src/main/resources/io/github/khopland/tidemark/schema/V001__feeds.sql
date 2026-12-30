@@ -1,5 +1,5 @@
--- The tables of the feeds. Plain tables and one sequence, no functions. Written for the schema "tidemark", which is replaced by
--- the one that is configured.
+-- The tables of the feeds. Plain tables, no functions. Written for the schema "tidemark", which is replaced by
+-- the one that is configured. Publishing tables live in tidemark-publish so readers don't create them.
 
 -- The scripts that have run
 CREATE TABLE IF NOT EXISTS tidemark.feed_schema_version (
@@ -38,14 +38,11 @@ CREATE TABLE IF NOT EXISTS tidemark.feed (
     next_poll_at      timestamptz, -- null while it is read, unless somebody asked for another poll
     -- A feed
     skip_failing      integer NOT NULL DEFAULT 0, -- how many failing entries an operator allowed to be rejected
+    shadow_promoted   boolean NOT NULL DEFAULT false, -- shadow feed promoted to live (disables dry-run rollback)
     history           jsonb NOT NULL DEFAULT '[]', -- the latest actions, newest first
-    upstream_feeds    text[], -- upstream published feeds this feed consumes (DAG lineage)
+    upstream_feeds    text[], -- upstream feeds this feed consumes (DAG lineage)
     rate_tokens       double precision, -- cluster-wide token bucket
     rate_updated_at   timestamptz,
-    -- A published feed: how far its events are numbered and deleted
-    last_position     bigint NOT NULL DEFAULT 0,
-    trimmed_position  bigint NOT NULL DEFAULT 0,
-    last_published_at timestamptz,
     CONSTRAINT feed_name_uq UNIQUE (feed_name, partition_name)
 ) WITH (fillfactor = 70);
 
@@ -56,24 +53,6 @@ CREATE TABLE IF NOT EXISTS tidemark.feed_seen_key (
     seen_at    timestamptz NOT NULL,
     dedup_key  text COLLATE "C" NOT NULL,
     PRIMARY KEY (scope, dedup_key) INCLUDE (seen_at)
-);
-
-CREATE SEQUENCE IF NOT EXISTS tidemark.feed_event_seq;
-
--- Events of published feeds. An event commits with a negative position, below those appended before it. The first reader
--- after that gives it the next positive one. Positions and published_at therefore grow in the order events became
--- visible, and a reader that has passed a position cannot miss an event that commits later.
-CREATE TABLE IF NOT EXISTS tidemark.feed_event (
-    log           bigint NOT NULL, -- the published feed's id in tidemark.feed
-    position      bigint NOT NULL DEFAULT -nextval('tidemark.feed_event_seq'),
-    event_id      uuid NOT NULL,
-    appended_at   timestamptz NOT NULL,
-    published_at  timestamptz,
-    event_key     text,
-    content_type  text NOT NULL,
-    payload       bytea NOT NULL,
-    headers       text[], -- names and values in turn, such as a trace id
-    PRIMARY KEY (log, position)
 );
 
 -- Exceptions and diagnostics: dead letters ('dead_letter'), parked shard keys ('parked'), and shadow diffs ('shadow_diff').

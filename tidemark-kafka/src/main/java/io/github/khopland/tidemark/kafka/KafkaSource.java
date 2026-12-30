@@ -40,15 +40,10 @@ import org.slf4j.LoggerFactory;
  * committed offsets aren't used; partitions are assigned and sought directly.
  *
  * <pre>{@code
- * public class OrdersFeed implements FeedHandler<ConsumerRecord<String, String>> {
- *     @Override public FeedSource source() {
- *         return KafkaSource.strings("orders", "kafka:9092");
- *     }
- *
- *     @Override public void onEntry(ConsumerRecord<String, String> record, FeedContext ctx) throws SQLException {
- *         storeOrder(ctx.connection(), record.key(), record.value()); // your SQL, which commits with the offset
- *     }
- * }
+ * FeedSpec<ConsumerRecord<String, String>> orders = FeedSpec.named("orders")
+ *     .from(KafkaSource.strings("orders", "kafka:9092"))
+ *     .forEach((entry, ctx) ->
+ *         storeOrder(ctx.connection(), entry.value().key(), entry.value().value())); // commits with the offset
  * }</pre>
  *
  * <p>The feed's partitions are the topic's, named by number ({@code "0"}, {@code "1"}, ...), and

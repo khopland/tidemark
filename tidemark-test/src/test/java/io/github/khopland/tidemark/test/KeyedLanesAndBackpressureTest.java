@@ -15,13 +15,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import io.github.khopland.tidemark.Backpressure;
 import io.github.khopland.tidemark.Feed;
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.KeyErrorPolicy;
 import io.github.khopland.tidemark.Outcome;
 import io.github.khopland.tidemark.ParkedKey;
 import io.github.khopland.tidemark.Priority;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 import io.github.khopland.tidemark.source.Bounded;
 import io.github.khopland.tidemark.source.CursorCodec;
 import io.github.khopland.tidemark.source.CursorSource;
@@ -193,6 +194,11 @@ final class KeyedLanesAndBackpressureTest {
         List<String> vipDelivered = new CopyOnWriteArrayList<>();
         AtomicBoolean failOnce = new AtomicBoolean(true);
 
+        PublishedFeeds published = PublishedFeeds.builder(tester.dataSource())
+            .publish(FeedPublication.of(VipEvents.class))
+            .build();
+        VipEvents vipEvents = published.publisher(VipEvents.class);
+
         FeedSpec<String> router = FeedSpec.named("order-router")
             .from(source)
             .priority(Priority.CRITICAL)
@@ -203,7 +209,7 @@ final class KeyedLanesAndBackpressureTest {
                     if (failOnce.compareAndSet(true, false)) {
                         return Outcome.retryAfter(Duration.ofSeconds(10), "transient");
                     }
-                    ctx.publish(VipEvents.class, entry.value(), entry.value());
+                    vipEvents.on(ctx.connection()).append(entry.value(), entry.value());
                     return Outcome.ok();
                 }),
                 FeedSpec.when(e -> e.value().startsWith("std:"), (entry, ctx) -> {
@@ -212,15 +218,14 @@ final class KeyedLanesAndBackpressureTest {
                 })
             );
 
-        FeedSpec<FeedEvent<String>> vipSink = FeedSpec.named("vip-sink")
-            .fromPublished(VipEvents.class)
+        FeedSpec<FeedEvent<String>> vipSink = published.fromPublished("vip-sink", VipEvents.class)
             .priority(Priority.HIGH)
             .to(events -> events.forEach(ev -> vipDelivered.add(ev.value().value())));
 
         try (var feeds = tester.node(b -> b
                 .spec(router)
                 .spec(vipSink)
-                .publish(FeedPublication.of(VipEvents.class)))) {
+                .extension(published))) {
 
             Feed<?> routerFeed = feeds.feeds().stream().filter(f -> f.name().equals("order-router")).findFirst().orElseThrow();
             assertThat(routerFeed.priority()).isEqualTo(Priority.CRITICAL);

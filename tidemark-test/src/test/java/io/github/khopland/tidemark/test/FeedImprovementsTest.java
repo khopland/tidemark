@@ -17,19 +17,20 @@ import java.util.concurrent.atomic.AtomicReference;
 import io.github.khopland.tidemark.DedupScope;
 import io.github.khopland.tidemark.FeedDirection;
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedFormat;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedObserver;
-import io.github.khopland.tidemark.FeedPage;
-import io.github.khopland.tidemark.FeedPublication;
-import io.github.khopland.tidemark.FeedResponse;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.PeekPage;
 import io.github.khopland.tidemark.PoisonPolicy;
 import io.github.khopland.tidemark.Position;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.FeedFormat;
+import io.github.khopland.tidemark.publish.FeedPage;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.FeedResponse;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 import io.github.khopland.tidemark.source.AckSource;
 import io.github.khopland.tidemark.source.Bounded;
 import io.github.khopland.tidemark.source.CursorCodec;
@@ -246,7 +247,7 @@ final class FeedImprovementsTest {
             }
         };
 
-        try (Feeds feeds = tester.node(b -> b.readInBackground(true)
+        PublishedFeeds published = PublishedFeeds.builder(tester.dataSource())
             .publish(FeedPublication.of(SeqEvents.class)
                 .serve("/api/seq", captureFormat)
                 .to("rev-sink", events -> {
@@ -254,15 +255,18 @@ final class FeedImprovementsTest {
                         relayed.add(e.position() + ":" + e.value());
                     }
                 })
-            ))) {
-            SeqEvents publisher = feeds.publisher(SeqEvents.class);
+            )
+            .build();
+
+        try (Feeds feeds = tester.node(b -> b.readInBackground(true).extension(published))) {
+            SeqEvents publisher = published.publisher(SeqEvents.class);
             publisher.append("k1", "e1");
             publisher.append("k2", "e2");
             publisher.append("k3", "e3");
             publisher.append("k4", "e4");
 
             // Test ?after=1&limit=2
-            FeedResponse afterResp = feeds.serve("/api/seq", URI.create("http://example/api/seq?after=1&limit=2"), null)
+            FeedResponse afterResp = published.serve("/api/seq", URI.create("http://example/api/seq?after=1&limit=2"), null)
                 .orElseThrow();
             assertThat(afterResp.status()).isEqualTo(200);
             FeedPage<String> afterPage = renderedPage.get();
@@ -272,24 +276,24 @@ final class FeedImprovementsTest {
             assertThat(afterPage.more()).isTrue();
 
             // Test ?before=4&limit=2 (strictly before 4, newest first)
-            feeds.serve("/api/seq", URI.create("http://example/api/seq?before=4&limit=2"), null).orElseThrow();
+            published.serve("/api/seq", URI.create("http://example/api/seq?before=4&limit=2"), null).orElseThrow();
             FeedPage<String> beforePage = renderedPage.get();
             assertThat(beforePage.events()).extracting(FeedEvent::position).containsExactly(3L, 2L);
             assertThat(beforePage.more()).isTrue();
 
             // Test ?limit=0&at=<future> metadata-only lookup
             String atIso = Instant.now().plusSeconds(60).toString();
-            feeds.serve("/api/seq", URI.create("http://example/api/seq?limit=0&at=" + atIso), null).orElseThrow();
+            published.serve("/api/seq", URI.create("http://example/api/seq?limit=0&at=" + atIso), null).orElseThrow();
             FeedPage<String> metaPage = renderedPage.get();
             assertThat(metaPage.events()).isEmpty();
             assertThat(metaPage.last()).isEqualTo(4L);
             assertThat(metaPage.atPosition()).isEqualTo(4L);
 
             // Verify FeedLogSource ReverseCursorSource works via peekLatest / peekBackward
-            PeekPage<FeedEvent<String>> latestTwo = feeds.sink(SeqEvents.class, "rev-sink").partition(FeedSource.SINGLE).peek(Position.LATEST, 2);
+            PeekPage<FeedEvent<String>> latestTwo = published.sink(feeds, SeqEvents.class, "rev-sink").partition(FeedSource.SINGLE).peek(Position.LATEST, 2);
             assertThat(latestTwo.entries()).extracting(FeedEvent::position).containsExactly(4L, 3L);
             assertThat(latestTwo.more()).isTrue();
-            PeekPage<FeedEvent<String>> olderTwo = feeds.sink(SeqEvents.class, "rev-sink").partition(FeedSource.SINGLE).peekBackward(Position.cursor(latestTwo.nextCursor()), 2);
+            PeekPage<FeedEvent<String>> olderTwo = published.sink(feeds, SeqEvents.class, "rev-sink").partition(FeedSource.SINGLE).peekBackward(Position.cursor(latestTwo.nextCursor()), 2);
             assertThat(olderTwo.entries()).extracting(FeedEvent::position).containsExactly(2L, 1L);
             assertThat(olderTwo.more()).isFalse();
 

@@ -4,19 +4,27 @@ How several nodes share the reading of feeds, with nothing but Postgres between 
 
 ## Tables
 
-- **`feed`** has a row for each feed (its pause flag, history, upstream lineage, and cluster rate-limit bucket), each partition and each replay (position, counters,
-  failures, lease and next poll), and each published feed (how far its events are numbered and deleted).
+`tidemark-core` creates four tables (no publishing tables unless you also use `tidemark-publish`):
+
+- **`feed`** has a row for each feed (its pause flag, history, upstream lineage, `shadow_promoted` flag, and cluster rate-limit bucket),
+  and each partition and each replay (position, counters, failures, lease and next poll).
 - **`feed_seen_key`** has the deduplication keys. Its primary key is its only index. The keeper walks that index to find
   keys that are too old.
-- **`feed_event`** has the events of published feeds. An event commits without a position, and the first reader after that
-  gives it the next one, so a reader that has passed a position can't miss an event that commits later. Its headers
-  are names and values in turn, in an array.
 - **`feed_issue`** holds exceptions and diagnostics discriminated by `kind` with partial indexes per kind: dead letters
   (not the entries, but between which cursors to find them again), per-key parked entries (`KeyErrorPolicy.PARK_KEY`),
   and shadow feed divergences.
-- **`feed_schema_version`** says which scripts have run.
+- **`feed_schema_version`** says which core scripts have run.
 
-There are no functions or triggers. Every statement is a file in `tidemark-core/src/main/resources/.../sql`.
+When you add the optional `tidemark-publish` module (`PublishedFeeds`), it creates its own tables via `PublishSchema`:
+
+- **`feed_log`** has one row per published feed (how far its events are numbered and deleted).
+- **`feed_event`** has the events of published feeds (with sequence `feed_event_seq`). An event commits without a position,
+  and the first reader after that gives it the next one, so a reader that has passed a position can't miss an event that
+  commits later. Its headers are names and values in turn, in an array.
+- **`feed_publish_schema_version`** says which publish scripts have run.
+
+There are no functions or triggers. Every statement is a file in `tidemark-core/src/main/resources/.../sql` or
+`tidemark-publish/src/main/resources/.../sql`.
 
 ## Who reads what
 
@@ -83,8 +91,9 @@ others find that it is gone. It moves nothing, and needs no lease.
   it can. It does so at most every 100 ms. An append in somebody else's transaction can't tell when that commits, so the node
   does it 100 ms later. If that is too early, the sinks see the event at their next poll.
 - **`pollNow`, `resume`, `seek`, a new replay** do the same for their partitions.
-- **Other nodes** see it within a second. There is no `LISTEN`, which would cost each node a connection of its own and doesn't
-  work through a pooler.
+- **Other nodes** see it within a second in the default `WakeMode.POLL_ONLY` mode (zero extra connections, compatible with
+  transaction poolers). Opt into `WakeMode.AUTO_LISTEN` for a single shared `LISTEN` connection per JVM with sub-10ms
+  cross-node wakeups and automatic fallback to polling.
 
 ## Partitions that come and go
 
@@ -122,7 +131,10 @@ default). The statements name the columns they read, so that later scripts don't
 
 - `beforeCommit` runs when the handler is done with the entries it was given, in their transaction. If these entries fail and
   are tried again in halves, it is dropped with the rest.
-- `afterCommit` runs once the page has committed.
+- `afterCommit` runs once the page has committed; `afterCompletion(Consumer<Boolean>)` runs after either commit (`true`) or rollback (`false`).
+- `isBackward()` tells whether the current page is part of a backward pass (`BACKWARD`, `BACKWARD_ONCE`, or the initial backward scan of `BACKWARD_THEN_FORWARD`).
 - `get(type)` gives an object that lives as long as the context, made by a function given to `Feeds.Builder.context`.
 
-`TransactionBinding` finds the transaction for an append without a connection, such as Spring's, or the end of a Varde task.
+`FeedExtension` lets optional modules (such as `tidemark-publish`) plug schema migrations, relay feeds, keeper maintenance,
+and test resets into `Feeds` without adding tables or dependencies to `tidemark-core`. `TransactionBinding` (in `tidemark-publish`)
+finds the transaction for an append without a connection, such as Spring's, or the end of a Varde task.

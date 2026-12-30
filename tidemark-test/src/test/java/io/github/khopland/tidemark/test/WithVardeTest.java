@@ -8,10 +8,11 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.PoisonPolicy;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
@@ -57,7 +58,7 @@ final class WithVardeTest {
 
         @Override
         public Decision handle(Task<String> task) {
-            OrderEvents events = tester.feeds().publisher(OrderEvents.class);
+            OrderEvents events = tester.feeds().extension(PublishedFeeds.class).orElseThrow().publisher(OrderEvents.class);
             task.onCommit(conn -> events.on(conn).append(task.identifier(), "shipped"));
             handled.add(task.payload());
             return task.payload().startsWith("lost")
@@ -70,8 +71,10 @@ final class WithVardeTest {
     private final List<String> shipped = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(feeds -> feeds.spec(orders())
-        .publish(FeedPublication.of(OrderEvents.class).to("list", events -> events.stream().map(FeedEvent::key).forEach(shipped::add))));
+    final FeedTester tester = FeedTester.of((feeds, ds) -> feeds.spec(orders())
+        .extension(PublishedFeeds.builder(ds)
+            .publish(FeedPublication.of(OrderEvents.class).to("list", events -> events.stream().map(FeedEvent::key).forEach(shipped::add)))
+            .build()));
 
     private Varde varde;
 

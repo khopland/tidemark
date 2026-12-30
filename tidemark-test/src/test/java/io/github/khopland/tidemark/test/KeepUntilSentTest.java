@@ -7,10 +7,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongPredicate;
 
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedPublication;
 import io.github.khopland.tidemark.FeedSink;
 import io.github.khopland.tidemark.Feeds;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -26,9 +27,15 @@ final class KeepUntilSentTest {
     private final List<String> slow = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
-    final FeedTester tester = FeedTester.of(builder -> builder.keeperInterval(Duration.ofMillis(50))
-        .publish(FeedPublication.of(OrderEvents.class).to("fast", into(fast)).to("slow", into(slow))
-            .retention(Duration.ofDays(1)).keepUntilSent(true)));
+    final FeedTester tester = FeedTester.of((builder, ds) -> builder.keeperInterval(Duration.ofMillis(50))
+        .extension(PublishedFeeds.builder(ds)
+            .publish(FeedPublication.of(OrderEvents.class).to("fast", into(fast)).to("slow", into(slow))
+                .retention(Duration.ofDays(1)).keepUntilSent(true))
+            .build()));
+
+    private PublishedFeeds published() {
+        return tester.feeds().extension(PublishedFeeds.class).orElseThrow();
+    }
 
     private static FeedSink<String> into(List<String> sent) {
         return events -> events.stream().map(FeedEvent::value).forEach(sent::add);
@@ -36,7 +43,7 @@ final class KeepUntilSentTest {
 
     /** The position after which events are left. */
     private long trimmed() throws Exception {
-        return number("SELECT trimmed_position FROM tidemark.feed WHERE feed_name = '~order-events'");
+        return number("SELECT trimmed_position FROM tidemark.feed_log WHERE feed_name = 'order-events'");
     }
 
     private void await(LongPredicate trimmed) throws Exception {
@@ -48,7 +55,7 @@ final class KeepUntilSentTest {
     }
 
     private void append(String... events) {
-        OrderEvents feed = tester.feeds().publisher(OrderEvents.class);
+        OrderEvents feed = published().publisher(OrderEvents.class);
         for (String event : events) {
             feed.append(null, event);
         }
@@ -60,14 +67,14 @@ final class KeepUntilSentTest {
         Feeds feeds = tester.feeds();
         append("e1");
         tester.read();
-        feeds.sink(OrderEvents.class, "slow").pause("they are moving", "kari");
+        published().sink(feeds, OrderEvents.class, "slow").pause("they are moving", "kari");
         append("e2", "e3");
         tester.read();
         assertThat(fast).containsExactly("e1", "e2", "e3");
         tester.advanceClock(Duration.ofDays(3));
         await(position -> position == 1); // and so the keeper has been at it since the clock moved
 
-        feeds.sink(OrderEvents.class, "slow").resume();
+        published().sink(feeds, OrderEvents.class, "slow").resume();
         tester.read();
         assertThat(slow).containsExactly("e1", "e2", "e3");
         await(position -> position == 3);
@@ -75,7 +82,7 @@ final class KeepUntilSentTest {
 
     @Test
     void aSinkThatWasEndedHoldsNothing() throws Exception {
-        tester.feeds().sink(OrderEvents.class, "slow").complete();
+        published().sink(tester.feeds(), OrderEvents.class, "slow").complete();
         append("e1", "e2");
         tester.read();
         tester.advanceClock(Duration.ofDays(3));
@@ -86,9 +93,12 @@ final class KeepUntilSentTest {
     @Test
     void anApplicationWithoutSinksLeavesThemToOneThatHasSome() throws Exception {
         tester.feeds().close();
+        PublishedFeeds appendingPublished = PublishedFeeds.builder(tester.dataSource())
+            .publish(FeedPublication.of(OrderEvents.class).retention(Duration.ofDays(1)).keepUntilSent(true))
+            .build();
         try (Feeds appending = tester.node(builder -> builder.keeperInterval(Duration.ofMillis(20))
-                .publish(FeedPublication.of(OrderEvents.class).retention(Duration.ofDays(1)).keepUntilSent(true)))) {
-            appending.publisher(OrderEvents.class).append(null, "e1");
+                .extension(appendingPublished))) {
+            appendingPublished.publisher(OrderEvents.class).append(null, "e1");
             tester.advanceClock(Duration.ofDays(3));
             // The keeper numbers events right before it would delete them
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);

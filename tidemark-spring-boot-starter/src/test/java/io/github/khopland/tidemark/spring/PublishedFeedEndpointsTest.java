@@ -8,11 +8,11 @@ import java.util.stream.Collectors;
 import javax.sql.DataSource;
 
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedFormat;
-import io.github.khopland.tidemark.FeedPage;
-import io.github.khopland.tidemark.FeedPublication;
-import io.github.khopland.tidemark.Feeds;
-import io.github.khopland.tidemark.PublishedFeed;
+import io.github.khopland.tidemark.publish.FeedFormat;
+import io.github.khopland.tidemark.publish.FeedPage;
+import io.github.khopland.tidemark.publish.FeedPublication;
+import io.github.khopland.tidemark.publish.PublishedFeed;
+import io.github.khopland.tidemark.publish.PublishedFeeds;
 import io.github.khopland.tidemark.test.TestDatabase;
 
 import org.junit.jupiter.api.AfterAll;
@@ -74,7 +74,7 @@ class PublishedFeedEndpointsTest {
         return new WebApplicationContextRunner()
             .withInitializer(ctx -> AutoConfigurationPackages.register(
                 (BeanDefinitionRegistry) ctx.getBeanFactory(), getClass().getPackageName()))
-            .withConfiguration(AutoConfigurations.of(TidemarkAutoConfiguration.class))
+            .withConfiguration(AutoConfigurations.of(TidemarkPublishAutoConfiguration.class, TidemarkAutoConfiguration.class))
             .withUserConfiguration(Config.class)
             .withPropertyValues("tidemark.feeds.order-events-to-list.poll-interval=1h");
     }
@@ -101,7 +101,7 @@ class PublishedFeedEndpointsTest {
             mvc.perform(get("/shop/mine").contextPath("/shop").header("X-User", "ann").header("If-None-Match", etag))
                 .andExpect(status().isNotModified()).andExpect(content().string(""));
             assertThatThrownBy(() -> PublishedFeedEndpoints.respond(
-                ctx.getBean(Feeds.class), "/mine", RequestEntity.get(URI.create("http://localhost/mine")).build()))
+                ctx.getBean(PublishedFeeds.class), "/mine", RequestEntity.get(URI.create("http://localhost/mine")).build()))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("served at /mine");
         });
     }
@@ -147,8 +147,8 @@ class PublishedFeedEndpointsTest {
     @Configuration
     static class FilteredRoutes {
         @Bean
-        RouterFunction<ServerResponse> feedRoutes(Feeds feeds) {
-            return PublishedFeedEndpoints.routes(feeds).filter((request, next) ->
+        RouterFunction<ServerResponse> feedRoutes(PublishedFeeds publishedFeeds) {
+            return PublishedFeedEndpoints.routes(publishedFeeds).filter((request, next) ->
                 request.headers().firstHeader("X-User") != null
                     ? next.handle(request) : ServerResponse.status(HttpStatus.FORBIDDEN).build());
         }
@@ -156,16 +156,16 @@ class PublishedFeedEndpointsTest {
 
     @RestController
     static class OrdersController {
-        private final Feeds feeds;
+        private final PublishedFeeds publishedFeeds;
 
-        OrdersController(Feeds feeds) {
-            this.feeds = feeds;
+        OrdersController(PublishedFeeds publishedFeeds) {
+            this.publishedFeeds = publishedFeeds;
         }
 
         @GetMapping("/mine")
         ResponseEntity<byte[]> orders(RequestEntity<?> request) {
             return request.getHeaders().getFirst("X-User") != null
-                ? PublishedFeedEndpoints.respond(feeds, "/feeds/orders", request)
+                ? PublishedFeedEndpoints.respond(publishedFeeds, "/feeds/orders", request)
                 : ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
     }

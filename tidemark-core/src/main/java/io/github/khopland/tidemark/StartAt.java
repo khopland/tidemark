@@ -1,7 +1,7 @@
 package io.github.khopland.tidemark;
 
 
-/** Where a {@link FeedSink} that is new to a {@link PublishedFeed} starts. It has no effect on one that has run before. */
+/** Where a new feed or sink starts. It has no effect once a cursor has been stored. */
 public enum StartAt {
 
     /** With the oldest event retention has kept. */

@@ -6,13 +6,13 @@ import java.util.Objects;
 import java.util.function.Function;
 
 import io.github.khopland.tidemark.FeedEvent;
-import io.github.khopland.tidemark.FeedFormat;
-import io.github.khopland.tidemark.FeedPage;
-import io.github.khopland.tidemark.UpcasterRegistry;
+import io.github.khopland.tidemark.publish.FeedFormat;
+import io.github.khopland.tidemark.publish.FeedPage;
+import io.github.khopland.tidemark.publish.UpcasterRegistry;
 
 /**
  * CloudEvents 1.0 JSON batch {@link FeedFormat} ({@code application/cloudevents-batch+json}) for
- * serving a {@link io.github.khopland.tidemark.PublishedFeed} as standards-compliant CloudEvents.
+ * serving a {@link io.github.khopland.tidemark.publish.PublishedFeed} as standards-compliant CloudEvents.
  *
  * @param <E> event value type
  */

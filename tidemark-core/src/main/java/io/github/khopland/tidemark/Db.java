@@ -95,6 +95,39 @@ final class Db {
         }
     }
 
+    /** Runs {@code work} inside an explicit JDBC transaction that commits on return or rolls back on failure. */
+    <R extends @Nullable Object> R inTx(String failure, Work<R> work) {
+        try (Connection conn = dataSource.getConnection()) {
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                R result = work.run(conn);
+                conn.commit();
+                return result;
+            } catch (Throwable t) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+                if (t instanceof SQLException e) {
+                    throw new FeedException("Failed to " + failure, e);
+                }
+                if (t instanceof RuntimeException e) {
+                    throw e;
+                }
+                if (t instanceof Error e) {
+                    throw e;
+                }
+                throw new FeedException("Failed to " + failure, t);
+            } finally {
+                restoreAutoCommit(conn, autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new FeedException("Failed to " + failure, e);
+        }
+    }
+
     /** For {@code finally} blocks: a broken connection must not replace the failure that broke it. */
     static void restoreAutoCommit(Connection conn, boolean autoCommit) {
         try {

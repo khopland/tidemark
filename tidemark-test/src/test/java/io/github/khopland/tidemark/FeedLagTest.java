@@ -70,12 +70,12 @@ class FeedLagTest {
         FeedSpec<String> spec = FeedSpec.named(name)
             .from(new Source())
             .forEach((_, _) -> {});
-        return new Feed<>(name, spec, FeedOptions.builder().build(), null);
+        return new Feed<>(name, spec, FeedOptions.builder().build(), false);
     }
 
     /** A partition at 7, or the feed's own row if {@code partition} is empty. */
     private static FeedRow row(long id, String feed, String partition) {
         return new FeedRow(id, feed, partition, null, 1, partition.isEmpty() ? null : "7", null, null, false, null, false, 0, 0, 0,
-            null, null, null, null, Instant.EPOCH, null, null, null, false, 0);
+            null, null, null, null, Instant.EPOCH, null, null, null, false, 0, false);
     }
 }

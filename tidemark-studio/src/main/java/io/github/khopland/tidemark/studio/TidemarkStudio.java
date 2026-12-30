@@ -12,12 +12,14 @@ import io.github.khopland.tidemark.DeadLetter;
 import io.github.khopland.tidemark.Feed;
 import io.github.khopland.tidemark.FeedClient;
 import io.github.khopland.tidemark.FeedHealth;
+import io.github.khopland.tidemark.FeedHistoryEntry;
 import io.github.khopland.tidemark.FeedStatus;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.ParkedKey;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.PeekPage;
 import io.github.khopland.tidemark.Position;
+import io.github.khopland.tidemark.ReplayStatus;
 import io.github.khopland.tidemark.ShadowDiff;
 import io.github.khopland.tidemark.UnknownFeedException;
 
@@ -62,6 +64,15 @@ public final class TidemarkStudio {
      * {@code /api/overview}, {@code /api/feeds/orders/pause}).
      */
     public Response handle(String method, String relativePath, Map<String, String> query) {
+        return handle(method, relativePath, query, null);
+    }
+
+    /**
+     * Handles an HTTP request relative to the studio mount prefix with an optional authenticated
+     * operator identity. When {@code authenticatedActor} is non-blank, it always takes precedence
+     * over any {@code by} query parameter so callers cannot spoof audit actors.
+     */
+    public Response handle(String method, String relativePath, Map<String, String> query, @Nullable String authenticatedActor) {
         String path = normalize(relativePath);
         try {
             if ("GET".equalsIgnoreCase(method)) {
@@ -89,6 +100,13 @@ public final class TidemarkStudio {
                             int limit = parseInt(query.get("limit"), 100);
                             return json(200, parkedKeysJson(feeds.feed(feed).parkedKeys(limit)));
                         }
+                        if ("history".equals(sub)) {
+                            int limit = parseInt(query.get("limit"), 100);
+                            return json(200, historyJson(feeds.feed(feed).history(limit)));
+                        }
+                        if ("replays".equals(sub)) {
+                            return json(200, replaysJson(feeds.feed(feed).replays()));
+                        }
                         if ("peek".equals(sub)) {
                             int limit = parseInt(query.get("limit"), 10);
                             String partition = query.get("partition");
@@ -111,12 +129,14 @@ public final class TidemarkStudio {
                 if (slash > 0) {
                     String feed = rest.substring(0, slash);
                     String action = rest.substring(slash + 1);
-                    String actor = Objects.requireNonNullElse(query.get("by"), "studio");
+                    String actor = authenticatedActor != null && !authenticatedActor.isBlank()
+                        ? authenticatedActor
+                        : Objects.requireNonNullElse(query.get("by"), "studio");
                     String reason = Objects.requireNonNullElse(query.get("reason"), "Paused from Tidemark Studio");
                     return switch (action) {
                         case "pause" -> {
                             feeds.feed(feed).pause(reason, actor);
-                            yield json(200, "{\"ok\":true,\"action\":\"pause\"}");
+                            yield json(200, "{\"ok\":true,\"action\":\"pause\",\"actor\":\"" + esc(actor) + "\"}");
                         }
                         case "resume" -> {
                             feeds.feed(feed).resume();
@@ -135,6 +155,15 @@ public final class TidemarkStudio {
                             feeds.feed(feed).seek(target);
                             yield json(200, "{\"ok\":true,\"action\":\"seek\"}");
                         }
+                        case "skip-failing" -> {
+                            int count = parseInt(query.get("count"), 1);
+                            feeds.feed(feed).skipFailing(count);
+                            yield json(200, "{\"ok\":true,\"action\":\"skip-failing\",\"count\":" + count + "}");
+                        }
+                        case "clear-dedup" -> {
+                            int cleared = feeds.feed(feed).clearDeduplicationKeys();
+                            yield json(200, "{\"ok\":true,\"action\":\"clear-dedup\",\"cleared\":" + cleared + "}");
+                        }
                         case "promote" -> {
                             String baseline = query.get("baseline");
                             if (baseline == null || baseline.isBlank()) {
@@ -145,11 +174,9 @@ public final class TidemarkStudio {
                                     .findFirst()
                                     .orElse(null);
                             }
-                            if (baseline == null) {
-                                yield json(400, "{\"error\":\"Missing baseline feed for promote\"}");
-                            }
                             feeds.promoteShadow(feed, baseline, actor);
-                            yield json(200, "{\"ok\":true,\"action\":\"promote\",\"baseline\":\"" + esc(baseline) + "\"}");
+                            yield json(200, "{\"ok\":true,\"action\":\"promote\",\"actor\":\"" + esc(actor)
+                                + "\",\"baseline\":" + (baseline != null ? "\"" + esc(baseline) + "\"" : "null") + "}");
                         }
                         case "retry-dead-letters" -> {
                             int retried = feeds.feed(feed).retryDeadLetters();
@@ -261,6 +288,43 @@ public final class TidemarkStudio {
             sb.append('"').append(esc(String.valueOf(entries.get(i)))).append('"');
         }
         sb.append("]}");
+        return sb.toString();
+    }
+
+    private static String historyJson(List<FeedHistoryEntry> entries) {
+        StringBuilder sb = new StringBuilder(entries.size() * 140 + 8);
+        sb.append('[');
+        for (int i = 0; i < entries.size(); i++) {
+            if (i > 0) sb.append(',');
+            FeedHistoryEntry h = entries.get(i);
+            sb.append("{\"id\":").append(h.id());
+            sb.append(",\"partition\":").append(h.partition() != null ? "\"" + esc(h.partition()) + "\"" : "null");
+            sb.append(",\"action\":\"").append(esc(h.action())).append('"');
+            sb.append(",\"detail\":").append(h.detail() != null ? "\"" + esc(h.detail()) + "\"" : "null");
+            sb.append(",\"occurredAt\":\"").append(h.occurredAt()).append("\"}");
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    private static String replaysJson(List<ReplayStatus> replays) {
+        StringBuilder sb = new StringBuilder(replays.size() * 180 + 8);
+        sb.append('[');
+        for (int i = 0; i < replays.size(); i++) {
+            if (i > 0) sb.append(',');
+            ReplayStatus r = replays.get(i);
+            sb.append("{\"id\":\"").append(esc(r.id())).append('"');
+            sb.append(",\"partition\":\"").append(esc(r.partition())).append('"');
+            sb.append(",\"state\":\"").append(r.state()).append('"');
+            sb.append(",\"from\":\"").append(esc(r.fromCursor())).append('"');
+            sb.append(",\"to\":\"").append(esc(r.toCursor())).append('"');
+            sb.append(",\"cursor\":\"").append(esc(r.currentCursor())).append('"');
+            sb.append(",\"replayed\":").append(r.itemsReplayed());
+            sb.append(",\"createdAt\":\"").append(r.createdAt()).append('"');
+            sb.append(",\"finishedAt\":").append(r.finishedAt() != null ? "\"" + r.finishedAt() + "\"" : "null");
+            sb.append('}');
+        }
+        sb.append(']');
         return sb.toString();
     }
 
