@@ -12,8 +12,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 import org.jspecify.annotations.Nullable;
@@ -34,6 +32,7 @@ final class Dispatcher {
     private static final long MIN_WAIT_MILLIS = 20;
     /** What gets due within this time is taken together, or within a twentieth of the shortest poll interval if that is less. */
     private static final long MAX_TOGETHER_MILLIS = 250;
+    private static final int FEW_FEEDS = 50;
     /** How long a turn that found nothing may wait for others to end, so that sources that answer one by one share a statement too. */
     private static final Duration LINGER = Duration.ofMillis(20);
     private static final Duration AFTER_INTERRUPT = Duration.ofSeconds(5);
@@ -48,10 +47,7 @@ final class Dispatcher {
     private final long maxIdleWaitMillis;
     private final Map<UUID, Lease> leases = new ConcurrentHashMap<>();
     private final GiveBacks giveBacks;
-    private final ReentrantLock timer = new ReentrantLock();
-    private final Condition sooner = timer.newCondition();
-    /** When to take next, by {@link System#nanoTime()}. Guarded by {@link #timer}. */
-    private long takeAt = System.nanoTime();
+    private final Looks looks;
     /** The feeds that had no room left when last taken. Something of them may be due that waits for one of their turns to end. */
     private volatile Set<String> full = Set.of();
     private final Thread taking = Thread.ofVirtual().name("tidemark-take").unstarted(this::takeWhileOpen);
@@ -72,6 +68,8 @@ final class Dispatcher {
         this.wakeListener = wakeListener;
         this.maxIdleWaitMillis = maxIdleWait.toMillis();
         this.giveBacks = new GiveBacks(store);
+        this.looks = new Looks(feeds.keySet(), FEW_FEEDS, TimeUnit.MILLISECONDS.toNanos(togetherMillis(feeds.values())),
+            () -> TimeUnit.MILLISECONDS.toNanos(maxWaitMillis()), System::nanoTime);
     }
 
     /** @param background false to read only when {@link #readDue} is called */
@@ -97,20 +95,7 @@ final class Dispatcher {
 
     /** Something may be due sooner than it was. */
     void signal() {
-        takeWithin(0);
-    }
-
-    private void takeWithin(long nanos) {
-        timer.lock();
-        try {
-            long at = System.nanoTime() + nanos;
-            if (at - takeAt < 0) {
-                takeAt = at;
-                sooner.signal();
-            }
-        } finally {
-            timer.unlock();
-        }
+        looks.now();
     }
 
     /** Takes nothing more, and lets what is read finish its page. What takes longer than {@code timeout} is interrupted. */
@@ -159,72 +144,45 @@ final class Dispatcher {
     private void takeWhileOpen() {
         boolean failing = false;
         while (open) {
-            startTake();
-            long wait = RETRY_MILLIS;
             try {
-                wait = takeDue();
+                takeDue();
                 failing = false;
             } catch (Throwable t) {
                 if (!failing) {
                     log.warn("Failed to take the partitions of feeds that are due; trying again every second", t);
                 }
                 failing = true;
+                looks.failed(TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS));
             }
-            takeWithin(TimeUnit.MILLISECONDS.toNanos(wait));
             try {
-                awaitTake();
+                looks.await();
             } catch (InterruptedException e) {
                 return;
             }
         }
     }
 
-    /** Forgets when to take. Who signals from now on may have changed something too late for this time, and has it taken again. */
-    private void startTake() {
-        timer.lock();
-        try {
-            takeAt = System.nanoTime() + NO_LIMIT.toNanos();
-        } finally {
-            timer.unlock();
-        }
-    }
-
-    private void awaitTake() throws InterruptedException {
-        timer.lock();
-        try {
-            for (long left = takeAt - System.nanoTime(); left > 0; left = takeAt - System.nanoTime()) {
-                sooner.awaitNanos(left);
-            }
-        } finally {
-            timer.unlock();
-        }
-    }
-
-    private long togetherMillis() {
-        long shortest = feeds.values().stream().mapToLong(feed -> feed.options().pollInterval().toMillis()).min().orElse(0);
+    private static long togetherMillis(Collection<Feed<?>> feeds) {
+        long shortest = feeds.stream().mapToLong(feed -> feed.options().pollInterval().toMillis()).min().orElse(0);
         return Math.clamp(shortest / 20, MIN_WAIT_MILLIS, MAX_TOGETHER_MILLIS);
     }
 
-    /** Takes what there is room for, and returns how many milliseconds to wait for more. */
-    private long takeDue() {
-        Map<String, Integer> rooms = rooms(feeds.keySet());
-        if (rooms.isEmpty()) {
-            return maxWaitMillis(); // the end of a turn is signalled
+    /** Takes what there is room for of the feeds that may have something due. */
+    private void takeDue() {
+        Set<String> names = looks.start();
+        Map<String, Integer> rooms = rooms(names);
+        Map<String, Long> next = new HashMap<>();
+        if (!rooms.isEmpty()) { // else the end of a turn tells
+            FeedStore.Claims claims = take(names, rooms, TURN, new ArrayList<>());
+            claims.taken().forEach(taken -> rooms.merge(taken.row().feed(), -1, Integer::sum));
+            claims.next().forEach((feed, micros) -> {
+                if (rooms.getOrDefault(feed, 0) > 0) {
+                    next.put(feed, TimeUnit.MICROSECONDS.toNanos(micros) + TimeUnit.MILLISECONDS.toNanos(1));
+                }
+            });
         }
-        FeedStore.Claims claims = take(rooms, TURN, new ArrayList<>());
-        for (FeedStore.Claimed taken : claims.taken()) {
-            rooms.merge(taken.row().feed(), -1, Integer::sum);
-        }
-        if (!rooms(full).isEmpty()) {
-            return 0; // a turn ended while this was taken, and may not have seen that its feed was full
-        }
-        long wait = maxWaitMillis();
-        for (Map.Entry<String, Long> next : claims.next().entrySet()) {
-            if (rooms.getOrDefault(next.getKey(), 0) > 0) {
-                wait = Math.min(wait, next.getValue() / 1_000 + 1);
-            }
-        }
-        return Math.max(togetherMillis(), wait);
+        rooms(full).keySet().forEach(looks::now); // a turn ended while this was taken, and may not have seen that its feed was full
+        looks.end(next);
     }
 
     /** How many more partitions of each of these feeds this node may read, ordered by {@link Priority} (highest first). */
@@ -241,10 +199,10 @@ final class Dispatcher {
         return rooms;
     }
 
-    private FeedStore.Claims take(Map<String, Integer> rooms, Duration limit, List<Lease> started) {
+    private FeedStore.Claims take(Collection<String> names, Map<String, Integer> rooms, Duration limit, List<Lease> started) {
         long validUntil = System.nanoTime() + lease.toNanos();
         FeedStore.Claims claims = store.claim(rooms, lease);
-        full = full(rooms, claims.taken()); // before the turns start, so that they see it when they end
+        fill(names, rooms, claims.taken()); // before the turns start, so that they see it when they end
         for (FeedStore.Claimed claimed : claims.taken()) {
             Lease held = new Lease(claimed, validUntil, turn -> read(turn, limit));
             leases.put(held.id(), held);
@@ -254,11 +212,19 @@ final class Dispatcher {
         return claims;
     }
 
-    /** The feeds that have no room once these are taken. */
-    private Set<String> full(Map<String, Integer> rooms, List<FeedStore.Claimed> taken) {
+    /** Notes which of the feeds {@code names} have no room once these are taken. */
+    private synchronized void fill(Collection<String> names, Map<String, Integer> rooms, List<FeedStore.Claimed> taken) {
         Map<String, Integer> left = new HashMap<>(rooms);
         taken.forEach(claimed -> left.merge(claimed.row().feed(), -1, Integer::sum));
-        return feeds.keySet().stream().filter(feed -> left.getOrDefault(feed, 0) <= 0).collect(Collectors.toUnmodifiableSet());
+        Set<String> now = new HashSet<>(full);
+        for (String name : names) {
+            if (left.getOrDefault(name, 0) > 0) {
+                now.remove(name);
+            } else {
+                now.add(name);
+            }
+        }
+        full = Set.copyOf(now);
     }
 
     /**
@@ -274,7 +240,7 @@ final class Dispatcher {
                 return;
             }
             List<Lease> started = new ArrayList<>();
-            take(rooms, NO_LIMIT, started);
+            take(names, rooms, NO_LIMIT, started);
             for (Lease held : started) {
                 held.thread().join();
                 more |= read.add(held.row().id()) || TurnEnd.AGAIN.equals(held.end());
@@ -305,9 +271,9 @@ final class Dispatcher {
     /** Has more taken at once if something may be due, and else when what was given back is. */
     private void ended(String feed, @Nullable Duration due) {
         if (due == null || !due.isPositive() || full.contains(feed)) {
-            signal();
+            looks.now(feed);
         } else {
-            takeWithin(Math.max(due.toNanos(), TimeUnit.MILLISECONDS.toNanos(togetherMillis())));
+            looks.in(feed, due.toNanos());
         }
     }
 

@@ -118,9 +118,9 @@ tidemark:
 | `tidemark.metrics.lag-interval` | as `metrics.interval` | How long to wait before the sources are asked for their lag again. `0s` for never |
 
 `defaults.*` and `feeds.<name>.*` take the options of [`FeedOptions`](feeds.md#the-handler): `page-size`, `poll-interval`,
-`concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `retry-backoff`, `max-retry-backoff`,
-`max-consecutive-failures`, `health-on-error`, `health-grace-period`, `health-on-pause` and `pause-grace-period`. The start fails
-if there is no feed with the name.
+`max-poll-interval`, `concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `retry-backoff`,
+`max-retry-backoff`, `max-consecutive-failures`, `health-on-error`, `health-grace-period`, `health-on-pause` and
+`pause-grace-period`. The start fails if there is no feed with the name.
 
 For the rest of `Feeds.Builder`, declare a `FeedsCustomizer` (or `PublishedFeedsCustomizer` for `PublishedFeeds.Builder`):
 

@@ -4,9 +4,13 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * How a feed is polled and what its health counts for, set in {@link FeedSpec#options}.
  *
+ * @param pollInterval           how long a partition with nothing new waits before it is read again
+ * @param maxPollInterval        the longest that becomes for a partition that has had nothing new for long
  * @param startPaused            whether the feed starts paused the first time it is registered
  * @param dedupRetention         how long after an entry was last seen its deduplication key is kept, give or take a day;
  *                               an entry that comes back after that is taken for a new one
@@ -21,6 +25,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public record FeedOptions(
     int pageSize,
     Duration pollInterval,
+    Duration maxPollInterval,
     int concurrency,
     PoisonPolicy poisonPolicy,
     boolean startPaused,
@@ -35,9 +40,13 @@ public record FeedOptions(
     Duration pauseGracePeriod
 ) {
 
+    /** A partition waits for this part of the time that it has had nothing new, within its limits. */
+    private static final int QUIET_PART = 10;
+
     public FeedOptions {
         check(pageSize >= 1, "pageSize must be >= 1", pageSize);
         check(pollInterval.isPositive(), "pollInterval must be > 0", pollInterval);
+        check(maxPollInterval.compareTo(pollInterval) >= 0, "maxPollInterval must be >= pollInterval", maxPollInterval);
         check(concurrency >= 1, "concurrency must be >= 1", concurrency);
         check(dedupRetention.isPositive(), "dedupRetention must be > 0", dedupRetention);
         check(!healthGracePeriod.isNegative(), "healthGracePeriod must be >= 0", healthGracePeriod);
@@ -63,6 +72,12 @@ public record FeedOptions(
         return Duration.ofNanos((long) (nanos * ThreadLocalRandom.current().nextDouble(0.8, 1.2)));
     }
 
+    /** How long to wait for something new after {@code quiet} without any. That makes what comes at most that much later. */
+    Duration pollAfter(Duration quiet) {
+        Duration part = quiet.dividedBy(QUIET_PART);
+        return part.compareTo(pollInterval) <= 0 ? pollInterval : part.compareTo(maxPollInterval) >= 0 ? maxPollInterval : part;
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -70,6 +85,7 @@ public record FeedOptions(
     public static final class Builder {
         private int pageSize = 500;
         private Duration pollInterval = Duration.ofSeconds(5);
+        private @Nullable Duration maxPollInterval;
         private int concurrency = 4;
         private PoisonPolicy poisonPolicy = PoisonPolicy.HALT;
         private boolean startPaused;
@@ -97,6 +113,18 @@ public record FeedOptions(
         /** How long a partition with nothing new waits before it is read again (default 5 s). */
         public Builder pollInterval(Duration pollInterval) {
             this.pollInterval = pollInterval;
+            return this;
+        }
+
+        /**
+         * Reads partitions less often that have had nothing new for long. One waits for a tenth of the time since its last entry
+         * was handled, but at least {@link #pollInterval} and at most this. So with 5 seconds and a minute it is read every 5
+         * seconds until it has been quiet for 50 seconds, and every minute once it has been for 10 minutes. The next entry
+         * makes it read as often as before. By default, or if this is less than {@link #pollInterval}, that is always what
+         * it waits. {@link FeedClient#pollNow} doesn't wait for either.
+         */
+        public Builder maxPollInterval(Duration maxPollInterval) {
+            this.maxPollInterval = maxPollInterval;
             return this;
         }
 
@@ -175,7 +203,8 @@ public record FeedOptions(
         }
 
         public FeedOptions build() {
-            return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention, dedupScope,
+            Duration longest = maxPollInterval != null && maxPollInterval.compareTo(pollInterval) > 0 ? maxPollInterval : pollInterval;
+            return new FeedOptions(pageSize, pollInterval, longest, concurrency, poisonPolicy, startPaused, dedupRetention, dedupScope,
                 healthOnError, healthGracePeriod, maxConsecutiveFailures, retryBackoff, maxRetryBackoff, healthOnPause, pauseGracePeriod);
         }
     }

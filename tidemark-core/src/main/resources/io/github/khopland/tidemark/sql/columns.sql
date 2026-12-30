@@ -3,6 +3,7 @@ p.id, p.feed_name, p.partition_name, p.replay_of, p.version, p.cursor_value, p.l
 p.completed_at, p.cancelled, p.items_ingested, p.items_rejected, p.failures, p.failing_since, p.last_error, p.last_polled_at,
 p.last_moved_at, p.created_at, p.paused_at, p.paused_reason, p.paused_by, p.lease_id,
 COALESCE(p.next_poll_at = 'infinity', false) AS parked,
+(extract(epoch FROM :now - COALESCE(p.last_moved_at, p.created_at)) * 1000)::bigint AS quiet_ms,
 f.skip_failing AS skips,
 f.shadow_promoted AS shadow_promoted,
 -- What a replay reads is its partition, so that holds it too

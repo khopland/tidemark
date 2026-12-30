@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -194,6 +195,59 @@ final class TakeAndGiveBackTest {
         keeper.createAll();
         assertThat(connections.get()).as("to read them, and to have the one read again that is back").isEqualTo(2);
         assertThat(count("feed_name = 'f3' AND partition_name = '0' AND next_poll_at = 'infinity'")).isZero();
+    }
+
+    @Test
+    void aPartitionIsReadLessOftenTheLongerItIsQuiet() throws Exception {
+        MemoryFeed<String> source = MemoryFeed.of();
+        Feeds node = tester.node(builder -> builder.spec(FeedSpec.named("quiet").from(source)
+            .options(o -> o.pollInterval(Duration.ofSeconds(5)).maxPollInterval(Duration.ofMinutes(1))).forEach((_, _) -> {})));
+        source.append("first");
+        tester.read(node);
+        assertThat(secondsToNextPoll()).as("just had an entry").isEqualTo(5);
+
+        tester.advanceClock(Duration.ofSeconds(200)).read(node);
+        assertThat(secondsToNextPoll()).as("a tenth of the time it was quiet").isBetween(20, 21);
+        tester.advanceClock(Duration.ofHours(1)).read(node);
+        assertThat(secondsToNextPoll()).as("at most").isEqualTo(60);
+
+        source.append("second");
+        node.pollNow();
+        tester.read(node);
+        assertThat(count("items_ingested = 2")).isEqualTo(1);
+        assertThat(secondsToNextPoll()).as("as often as before").isEqualTo(5);
+    }
+
+    /** The first feed always has something due soon, so the node hardly ever waits as long as it may. */
+    @Test
+    void aNodeWithManyFeedsNoticesWhatAnotherNodeAsksFor() throws Exception {
+        MemoryFeed<String> source = MemoryFeed.of();
+        BlockingQueue<String> handled = new LinkedBlockingQueue<>();
+        List<FeedSpec<String>> specs = new ArrayList<>();
+        specs.add(FeedSpec.named("busy").from(MemoryFeed.<String>of()).pollInterval(Duration.ofMillis(20)).forEach((_, _) -> {}));
+        for (int i = 0; i < 60; i++) {
+            specs.add(FeedSpec.named("feed" + i).from(source).pollInterval(Duration.ofHours(1)).forEach((entry, ctx) ->
+                handled.add(ctx.feed() + " " + entry.value())));
+        }
+        Feeds other = tester.node(builder -> builder.specs(specs)); // first, as a node that starts has every feed read
+        tester.node(builder -> builder.specs(specs).readInBackground(true));
+        while (count("next_poll_at > now() + interval '30 minutes'") < 60) {
+            Thread.sleep(5);
+        }
+
+        source.append("entry");
+        other.feed("feed42").pollNow();
+
+        assertThat(handled.poll(SOON_SECONDS, TimeUnit.SECONDS)).isEqualTo("feed42 entry");
+    }
+
+    private int secondsToNextPoll() throws SQLException {
+        try (Connection conn = tester.dataSource().getConnection(); Statement statement = conn.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT round(extract(epoch FROM next_poll_at - last_polled_at)) FROM tidemark.feed"
+                 + " WHERE partition_name <> ''")) {
+            rs.next();
+            return rs.getInt(1);
+        }
     }
 
     /** A node that listens already, and so doesn't look by itself for long. */

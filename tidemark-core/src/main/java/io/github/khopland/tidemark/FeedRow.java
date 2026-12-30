@@ -2,6 +2,7 @@ package io.github.khopland.tidemark;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 
@@ -16,6 +17,7 @@ import org.jspecify.annotations.Nullable;
  * @param replayOf   a replay: the partition it reads
  * @param skips      how many failing entries of the feed may be rejected
  * @param feedPaused the feed is paused, or the partition that a replay reads
+ * @param quiet      for how long nothing of it was handled, by the clock of the database when the row was read
  */
 record FeedRow(
     long id,
@@ -43,7 +45,8 @@ record FeedRow(
     boolean feedPaused,
     int skips,
     boolean shadowPromoted,
-    boolean parked
+    boolean parked,
+    Duration quiet
 ) {
 
     static FeedRow of(ResultSet rs) throws SQLException {
@@ -54,7 +57,8 @@ record FeedRow(
             Db.instant(rs, "failing_since"), rs.getString("last_error"), Db.instant(rs, "last_polled_at"),
             Db.instant(rs, "last_moved_at"), Db.time(rs, "created_at"), Db.instant(rs, "paused_at"),
             rs.getString("paused_reason"), rs.getString("paused_by"), rs.getBoolean("feed_paused"),
-            rs.getInt("skips"), rs.getBoolean("shadow_promoted"), rs.getBoolean("parked"));
+            rs.getInt("skips"), rs.getBoolean("shadow_promoted"), rs.getBoolean("parked"),
+            Duration.ofMillis(rs.getLong("quiet_ms")));
     }
 
     boolean isReplay() {
