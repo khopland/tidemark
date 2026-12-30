@@ -39,20 +39,24 @@ Three columns on the row of a partition or replay decide who reads it:
 **Take.** Each node has one thread, the `Dispatcher`, that takes what is due, as many partitions of a feed as it has room for
 (`concurrency`). One statement does it for all feeds, with `FOR UPDATE SKIP LOCKED`. It sets `lease_id`, `leased_until` and a
 null `next_poll_at`, and gives back the rows. A second statement in the same round trip tells when something is due next. The
-node sleeps until then, but at most a second, as other nodes don't tell it what they change.
+node sleeps until then, but at most a second, as other nodes don't tell it what they change. It sleeps for at least a twentieth of
+the shortest poll interval, or 250 ms if that is less, so that partitions due at about the same time are taken together. A
+partition can so be read that much late. A wake-up, and room that a feed was waiting for, don't wait for that.
 
 **Read.** Each partition taken gets a virtual thread that reads page after page until there is nothing left, or for a second.
 No connection is held while the source is read.
 
 **Give back.** The turn ends with one statement: no lease, and `next_poll_at` after the poll interval, at once if there is more
 to read, or after a backoff if it failed. It keeps an earlier `next_poll_at` that somebody has set meanwhile, so no wake-up is
-lost to a poll that was too early to see what it was for.
+lost to a poll that was too early to see what it was for. The statement tells when the partition is due, so the node knows without
+asking again. Turns that end while another is being given back share the next statement. It skips rows that are locked, since
+waiting for one while it holds others could end in a deadlock. What it skipped, and what failed, is given back by itself.
 
 **Keep.** A thread renews all leases of the node with one statement every third of the lease (30 seconds). A partition that
 isn't renewed is lost: its thread is interrupted.
 
-Taking, renewing and giving back don't wait for the disk. If Postgres crashes and forgets one of them, the partition is free
-or its lease runs out.
+Taking, renewing, giving back and the cluster-wide rate limit don't wait for the disk. If Postgres crashes and forgets one of them,
+the partition is free, its lease runs out, or the feed gets the permits of the last moment again.
 
 ## Fences
 

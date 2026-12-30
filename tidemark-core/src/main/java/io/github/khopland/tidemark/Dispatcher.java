@@ -3,6 +3,7 @@ package io.github.khopland.tidemark;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -10,8 +11,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 import org.jspecify.annotations.Nullable;
@@ -30,6 +32,8 @@ final class Dispatcher {
     private static final long LISTEN_MAX_WAIT_MILLIS = 30_000;
     /** What is due but locked by somebody is tried again after this. */
     private static final long MIN_WAIT_MILLIS = 20;
+    /** What gets due within this time is taken together, or within a twentieth of the shortest poll interval if that is less. */
+    private static final long MAX_TOGETHER_MILLIS = 250;
     private static final Duration AFTER_INTERRUPT = Duration.ofSeconds(5);
     private static final Logger log = LoggerFactory.getLogger(Dispatcher.class);
 
@@ -39,7 +43,13 @@ final class Dispatcher {
     private final Duration lease;
     private final @Nullable WakeListener wakeListener;
     private final Map<UUID, Lease> leases = new ConcurrentHashMap<>();
-    private final Semaphore signal = new Semaphore(0);
+    private final GiveBacks giveBacks;
+    private final ReentrantLock timer = new ReentrantLock();
+    private final Condition sooner = timer.newCondition();
+    /** When to take next, by {@link System#nanoTime()}. Guarded by {@link #timer}. */
+    private long takeAt = System.nanoTime();
+    /** The feeds that had no room left when last taken. Something of them may be due that waits for one of their turns to end. */
+    private volatile Set<String> full = Set.of();
     private final Thread taking = Thread.ofVirtual().name("tidemark-take").unstarted(this::takeWhileOpen);
     private final Thread renewing = Thread.ofVirtual().name("tidemark-renew").unstarted(this::renewWhileOpen);
     private volatile boolean open = true;
@@ -52,6 +62,7 @@ final class Dispatcher {
         this.poller = poller;
         this.lease = lease;
         this.wakeListener = wakeListener;
+        this.giveBacks = new GiveBacks(store);
     }
 
     /** @param background false to read only when {@link #readDue} is called */
@@ -75,7 +86,20 @@ final class Dispatcher {
 
     /** Something may be due sooner than it was. */
     void signal() {
-        signal.release();
+        takeWithin(0);
+    }
+
+    private void takeWithin(long nanos) {
+        timer.lock();
+        try {
+            long at = System.nanoTime() + nanos;
+            if (at - takeAt < 0) {
+                takeAt = at;
+                sooner.signal();
+            }
+        } finally {
+            timer.unlock();
+        }
     }
 
     /** Takes nothing more, and lets what is read finish its page. What takes longer than {@code timeout} is interrupted. */
@@ -124,7 +148,7 @@ final class Dispatcher {
     private void takeWhileOpen() {
         boolean failing = false;
         while (open) {
-            signal.drainPermits();
+            startTake();
             long wait = MAX_WAIT_MILLIS;
             try {
                 wait = takeDue();
@@ -135,14 +159,39 @@ final class Dispatcher {
                 }
                 failing = true;
             }
+            takeWithin(TimeUnit.MILLISECONDS.toNanos(wait));
             try {
-                if (signal.tryAcquire(wait, TimeUnit.MILLISECONDS)) {
-                    log.trace("Signalled");
-                }
+                awaitTake();
             } catch (InterruptedException e) {
                 return;
             }
         }
+    }
+
+    /** Forgets when to take. Who signals from now on may have changed something too late for this time, and has it taken again. */
+    private void startTake() {
+        timer.lock();
+        try {
+            takeAt = System.nanoTime() + NO_LIMIT.toNanos();
+        } finally {
+            timer.unlock();
+        }
+    }
+
+    private void awaitTake() throws InterruptedException {
+        timer.lock();
+        try {
+            for (long left = takeAt - System.nanoTime(); left > 0; left = takeAt - System.nanoTime()) {
+                sooner.awaitNanos(left);
+            }
+        } finally {
+            timer.unlock();
+        }
+    }
+
+    private long togetherMillis() {
+        long shortest = feeds.values().stream().mapToLong(feed -> feed.options().pollInterval().toMillis()).min().orElse(0);
+        return Math.clamp(shortest / 20, MIN_WAIT_MILLIS, MAX_TOGETHER_MILLIS);
     }
 
     /** Takes what there is room for, and returns how many milliseconds to wait for more. */
@@ -155,13 +204,16 @@ final class Dispatcher {
         for (FeedStore.Claimed taken : claims.taken()) {
             rooms.merge(taken.row().feed(), -1, Integer::sum);
         }
+        if (!rooms(full).isEmpty()) {
+            return 0; // a turn ended while this was taken, and may not have seen that its feed was full
+        }
         long wait = maxWaitMillis();
         for (Map.Entry<String, Long> next : claims.next().entrySet()) {
             if (rooms.getOrDefault(next.getKey(), 0) > 0) {
                 wait = Math.min(wait, next.getValue() / 1_000 + 1);
             }
         }
-        return Math.max(MIN_WAIT_MILLIS, wait);
+        return Math.max(togetherMillis(), wait);
     }
 
     /** How many more partitions of each of these feeds this node may read, ordered by {@link Priority} (highest first). */
@@ -181,6 +233,7 @@ final class Dispatcher {
     private FeedStore.Claims take(Map<String, Integer> rooms, Duration limit, List<Lease> started) {
         long validUntil = System.nanoTime() + lease.toNanos();
         FeedStore.Claims claims = store.claim(rooms, lease);
+        full = full(rooms, claims.taken()); // before the turns start, so that they see it when they end
         for (FeedStore.Claimed claimed : claims.taken()) {
             Lease held = new Lease(claimed, validUntil, turn -> read(turn, limit));
             leases.put(held.id(), held);
@@ -188,6 +241,13 @@ final class Dispatcher {
             held.thread().start();
         }
         return claims;
+    }
+
+    /** The feeds that have no room once these are taken. */
+    private Set<String> full(Map<String, Integer> rooms, List<FeedStore.Claimed> taken) {
+        Map<String, Integer> left = new HashMap<>(rooms);
+        taken.forEach(claimed -> left.merge(claimed.row().feed(), -1, Integer::sum));
+        return feeds.keySet().stream().filter(feed -> left.getOrDefault(feed, 0) <= 0).collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -221,32 +281,51 @@ final class Dispatcher {
             turn = poller.read(Objects.requireNonNull(feeds.get(held.row().feed())), held, limit);
         } finally {
             held.ending(turn != null ? turn.end() : new TurnEnd.Release(TURN, false)); // else the JVM itself fails
+            Duration due = null;
             try {
-                giveBack(held, turn != null ? turn.row() : held.row());
+                due = giveBack(held, turn != null ? turn.row() : held.row());
             } finally {
                 leases.remove(held.id());
-                signal();
+                ended(held.row().feed(), due);
             }
         }
     }
 
-    /** Tries until it succeeds or the lease has run out, since nobody else can read the partition before that. */
-    private void giveBack(Lease held, FeedRow row) {
+    /** Has more taken at once if something may be due, and else when what was given back is. */
+    private void ended(String feed, @Nullable Duration due) {
+        if (due == null || !due.isPositive() || full.contains(feed)) {
+            signal();
+        } else {
+            takeWithin(Math.max(due.toNanos(), TimeUnit.MILLISECONDS.toNanos(togetherMillis())));
+        }
+    }
+
+    /**
+     * Tries until it succeeds or the lease has run out, since nobody else can read the partition before that. Returns in how long
+     * it is due, which is sooner than the turn asked for if somebody else did, or null if that isn't known.
+     */
+    private @Nullable Duration giveBack(Lease held, FeedRow row) {
+        if (held.end() instanceof TurnEnd.Release release) {
+            Duration due = giveBacks.giveBack(new FeedStore.Ended(row, held.id(), release));
+            if (due != null) {
+                return due;
+            }
+        }
         while (true) {
             try {
                 store.end(row, held.id(), Objects.requireNonNull(held.end()));
-                return;
+                return null;
             } catch (RuntimeException e) {
                 if (abandoned || !held.valid()) {
                     log.warn("Failed to give back {}/{}; it can be read again when its lease has run out", row.feed(), row.partition(), e);
-                    return;
+                    return null;
                 }
                 log.debug("Failed to give back {}/{}; trying again", row.feed(), row.partition(), e);
             }
             try {
                 Thread.sleep(Duration.ofMillis(500));
             } catch (InterruptedException e) {
-                return;
+                return null;
             }
         }
     }

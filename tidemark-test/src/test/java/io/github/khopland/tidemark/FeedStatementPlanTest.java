@@ -103,6 +103,8 @@ final class FeedStatementPlanTest {
         FeedRow row = claimed.row();
         FeedStep<String> step = new FeedStep<>(List.of("e"), "1", null, null, false, false, true, false, false, true);
         List<String> keys = IntStream.range(0, PAGE).mapToObj(i -> "k" + i * 7).toList();
+        List<FeedStore.Ended> turns = store.claim(Map.of("f2", 4), LEASE).taken().stream()
+            .map(one -> new FeedStore.Ended(one.row(), one.lease(), new TurnEnd.Release(Duration.ofSeconds(1), true))).toList();
         Map<String, Hot> hot = new LinkedHashMap<>();
         // The first statement: Postgres 19 reads up to 6 pages more to plan it than to run it again
         hot.put("read a partition", new Hot(20, _ -> store.row(FEED, "p1")));
@@ -125,6 +127,7 @@ final class FeedStatementPlanTest {
         hot.put("promote a shadow", new Hot(20, _ -> store.promoteShadow(FEED, null, "tester")));
         hot.put("wake a feed", new Hot(300, _ -> store.wake(List.of(FEED), null)));
         hot.put("give a partition back", new Hot(20, _ -> store.end(row, claimed.lease(), new TurnEnd.Release(Duration.ofSeconds(1), true))));
+        hot.put("give partitions back together", new Hot(80, _ -> assertThat(store.endAll(turns)).hasSize(4)));
         return hot;
     }
 

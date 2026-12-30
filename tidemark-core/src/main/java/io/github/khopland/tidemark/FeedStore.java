@@ -5,6 +5,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -40,6 +41,7 @@ final class FeedStore {
     private static final Sql NEXT = sql("next");
     private static final Sql RENEW = sql("renew");
     private static final Sql RELEASE = sql("release");
+    private static final Sql RELEASE_ALL = sql("release_all");
     private static final Sql PARK = sql("park");
     private static final Sql UNPARK = sql("unpark");
     private static final Sql WAKE = sql("wake");
@@ -296,6 +298,25 @@ final class FeedStore {
         update("give back " + row.feed() + "/" + row.partition(), db.asyncCommit(), call.set("id", row.id()).set("lease", lease));
     }
 
+    /** A turn that ended without a failure, and the row as it was then. */
+    record Ended(FeedRow row, UUID lease, TurnEnd.Release end) {}
+
+    /** Ends several turns, and returns in how long each partition is due by its lease. Those that are lost or locked are left out. */
+    Map<UUID, Duration> endAll(List<Ended> turns) {
+        List<Db.Call> calls = List.of(db.asyncCommit(), db.sql(RELEASE_ALL)
+            .column("ids", turns, turn -> turn.row().id()).column("leases", turns, Ended::lease)
+            .column("versions", turns, turn -> turn.row().version()).column("polled", turns, turn -> turn.end().polled())
+            .column("delays_us", turns, turn -> micros(turn.end().delay())));
+        return db.auto("give back " + turns.size() + " partitions", conn -> {
+            try (Db.Results results = db.run(conn, calls)) {
+                results.skip();
+                Map<UUID, Duration> due = new HashMap<>();
+                results.list(rs -> due.put(rs.getObject("lease_id", UUID.class), Duration.of(rs.getLong("wait_us"), ChronoUnit.MICROS)) == null);
+                return due;
+            }
+        });
+    }
+
     /** Makes partitions that were parked due, as their source has them again. */
     void unpark(String feed, Collection<String> partitions) {
         update("start reading some partitions of " + feed, db.sql(UNPARK).set("feed", feed).set("partitions", partitions));
@@ -467,18 +488,24 @@ final class FeedStore {
 
     record RateLimitDecision(boolean allowed, Duration retryAfter) {}
 
-    /** Atomically attempts to acquire 1 permit from the feed's Postgres token bucket. */
+    /**
+     * Atomically attempts to acquire 1 permit from the feed's Postgres token bucket. That doesn't wait for the disk, as a crash
+     * can only bring back the permits of the last moment.
+     */
     RateLimitDecision takeRateLimit(String feed, FeedSpec.RateLimit limit) {
         long capacityMilli = Math.max(1_000L, (long) limit.permits() * 1_000L);
         double perSec = (double) limit.permits() / (limit.period().toNanos() / 1_000_000_000.0);
         long ratePerSecMilli = Math.max(1L, Math.round(perSec * 1_000.0));
         return db.auto("check rate limit for " + feed, conn -> {
-            RateLimitDecision decision = db.sql(RATE_LIMIT_TAKE)
-                .set("feed", feed)
-                .set("capacity_milli", capacityMilli)
-                .set("rate_per_sec_milli", ratePerSecMilli)
-                .one(conn, rs -> new RateLimitDecision(rs.getBoolean("allowed"), Duration.ofMillis(rs.getLong("retry_after_ms"))));
-            return decision != null ? decision : new RateLimitDecision(true, Duration.ZERO);
+            try (Db.Results results = db.run(conn, List.of(db.asyncCommit(), db.sql(RATE_LIMIT_TAKE)
+                    .set("feed", feed)
+                    .set("capacity_milli", capacityMilli)
+                    .set("rate_per_sec_milli", ratePerSecMilli)))) {
+                results.skip();
+                List<RateLimitDecision> decisions = results.list(rs ->
+                    new RateLimitDecision(rs.getBoolean("allowed"), Duration.ofMillis(rs.getLong("retry_after_ms"))));
+                return decisions.isEmpty() ? new RateLimitDecision(true, Duration.ZERO) : decisions.getFirst();
+            }
         });
     }
 

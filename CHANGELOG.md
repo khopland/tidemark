@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Performance
+- **Fewer transactions for many partitions:** A node takes partitions that are due at about the same time together, and gives back together those whose turns end together. A partition can be read up to a twentieth of the shortest poll interval late, at most 250 ms. Wake-ups are as fast as before.
+- **`clusterRateLimit` doesn't wait for the disk:** Each page took a permit in a transaction that was flushed.
+
 ### Modular Publishing & Migration Features
 - **Split Feed Publishing into `tidemark-publish`:** Moved `PublishedFeed`, `FeedPublication`, `FeedPublisher`, `EventCodec`/`EventCodecs`/`JacksonEventCodecs`, `Upcaster`/`UpcasterRegistry`, `TransactionBinding`, `FeedFormat`/`FeedPage`/`FeedResponse`, `FeedLogSource`, and `PublishedTopicSource` into a dedicated optional module `tidemark-publish` (`io.github.khopland.tidemark.publish`), integrated with `Feeds` via the new `FeedExtension` SPI. Core-only feed consumers now depend on zero JSON libraries and create only 4 tables (`feed_schema_version`, `feed`, `feed_seen_key`, `feed_issue`); `tidemark-publish` adds `feed_log`, `feed_event`, `feed_event_seq`, and `feed_publish_schema_version` via `PublishSchema` and conditional `TidemarkPublishAutoConfiguration`.
 - **`PublishedFeedReader` & Unlimited Retention:** Added `PublishedFeeds.reader(...)` (`readForward`, inclusive `readBackward`, `latestPosition`, `trimmedPosition`, `positionAt`, `behind`) for custom HTTP/offset controllers, and `FeedPublication.keepForever()` / `retention(null)` for unbounded event logs.
