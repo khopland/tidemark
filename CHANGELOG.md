@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Studio
+- **A new page:** Studio has pages for the overview, the health, each feed and the lineage, with entries per second and lag over time. It shows what the old one left out: why a feed is paused and by whom, since when it fails, its replays and its history. Actions that can't be undone ask first. ⌘K goes to a feed by its name. The page is React now, and still one file in the jar without dependencies.
+- **One partition at a time:** `pause`, `resume`, `poll`, `seek` and `reset` of the API take a `partition`, as `peek` does, and the page has buttons for it. Before, such a request was for the whole feed.
+- **`GET api/overview` tells more:** the problems that `feeds.health()` finds, the clock of the database, the source and options of each feed, and for each partition when it was polled, moved, failed or was paused.
+- **Fixed: the lineage showed feeds after ones that they don't read from,** when several feeds read the same one.
+
 ## [0.1.0] - 2026-12-31
 
 ### Performance

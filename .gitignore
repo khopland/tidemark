@@ -4,3 +4,6 @@ target/
 .DS_Store
 *.log
 .plans/
+tidemark-studio/frontend/node_modules/
+tidemark-studio/frontend/dist/
+tidemark-studio/frontend/tsconfig.tsbuildinfo

@@ -86,7 +86,7 @@ modules you need without a version:
 | `tidemark-core` | Declarative `FeedSpec` pipelines, `Entry<E>`, sealed `Outcome`, key-sharded virtual lanes, hybrid `LISTEN/NOTIFY`, cluster rate limits, shadow diffs, `TransactionalSink`, `FeedExtension`, and `JdbcFeedSource`. 4 core tables; needs only the Postgres driver, SLF4J and JSpecify |
 | `tidemark-publish` | Optional transactional outbox & published feeds (`PublishedFeeds`, `PublishedFeed`, `PublishedFeedReader`, `UpcasterRegistry`, `EventCodecs`, unlimited or time-based retention, local multi-consumer topics). Adds `feed_log` and `feed_event` only when included |
 | `tidemark-web` | Atom, RSS, JSON Feed, `AtomArchiveSource`, `AtomHopperSource`, `AtomOffsetSource`, `FeedHttp`, `HttpApiSource`, CloudEvents 1.0, `WebhookSink` (HMAC-SHA256 + circuit breaker), `WebhookIngress`, SSE and log files |
-| `tidemark-studio` | Zero-dependency embeddable Ops UI and JSON API (`TidemarkStudio`) |
+| `tidemark-studio` | An operations UI to mount in your application, with a JSON API (`TidemarkStudio`). Adds no dependencies |
 | `tidemark-kafka` | A Kafka topic as a source or a sink |
 | `tidemark-spring-boot-starter` | Feeds as Spring Boot 4 beans, `TidemarkCommitTransaction`, optional `@Transactional` publishing, authenticated `StudioEndpoints`, DevTools integration and loopback-only local Studio |
 | `tidemark-micrometer` | Metrics and traces, for Prometheus, OpenTelemetry and others |

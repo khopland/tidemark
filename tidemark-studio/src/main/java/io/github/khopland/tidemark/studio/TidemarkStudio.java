@@ -2,6 +2,7 @@ package io.github.khopland.tidemark.studio;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import java.util.Set;
 
 import io.github.khopland.tidemark.DeadLetter;
 import io.github.khopland.tidemark.Feed;
+import io.github.khopland.tidemark.FeedAdmin;
 import io.github.khopland.tidemark.FeedClient;
 import io.github.khopland.tidemark.FeedHealth;
 import io.github.khopland.tidemark.FeedHistoryEntry;
@@ -54,7 +56,6 @@ public final class TidemarkStudio {
 
     private static final String HTML = "text/html; charset=utf-8";
     private static final String JSON = "application/json; charset=utf-8";
-    private static final byte[] UI_BYTES = loadUi();
 
     private final Feeds feeds;
 
@@ -80,7 +81,7 @@ public final class TidemarkStudio {
         try {
             if ("GET".equalsIgnoreCase(method)) {
                 if ("/".equals(path) || "/index.html".equals(path)) {
-                    return new Response(200, HTML, UI_BYTES);
+                    return page();
                 }
                 if ("/api/overview".equals(path)) {
                     return json(200, overviewJson());
@@ -112,12 +113,8 @@ public final class TidemarkStudio {
                         }
                         if ("peek".equals(sub)) {
                             int limit = parseInt(query.get("limit"), 10);
-                            String partition = query.get("partition");
                             String cursor = query.get("cursor");
-                            FeedClient<?> client = feeds.feed(feed);
-                            if (partition != null && !partition.isBlank()) {
-                                client = client.partition(partition);
-                            }
+                            FeedClient<?> client = client(feed, query);
                             Position pos = cursor == null || cursor.isBlank() ? Position.CURRENT : parsePosition(cursor);
                             PeekPage<?> page = client.peek(pos, limit);
                             return json(200, peekJson(page));
@@ -138,24 +135,24 @@ public final class TidemarkStudio {
                     String reason = Objects.requireNonNullElse(query.get("reason"), "Paused from Tidemark Studio");
                     return switch (action) {
                         case "pause" -> {
-                            feeds.feed(feed).pause(reason, actor);
+                            client(feed, query).pause(reason, actor);
                             yield json(200, "{\"ok\":true,\"action\":\"pause\",\"actor\":\"" + esc(actor) + "\"}");
                         }
                         case "resume" -> {
-                            feeds.feed(feed).resume();
+                            client(feed, query).resume();
                             yield json(200, "{\"ok\":true,\"action\":\"resume\"}");
                         }
                         case "poll" -> {
-                            feeds.feed(feed).pollNow();
+                            client(feed, query).pollNow();
                             yield json(200, "{\"ok\":true,\"action\":\"poll\"}");
                         }
                         case "reset" -> {
-                            feeds.feed(feed).reset();
+                            client(feed, query).reset();
                             yield json(200, "{\"ok\":true,\"action\":\"reset\"}");
                         }
                         case "seek" -> {
                             Position target = parsePosition(Objects.requireNonNullElse(query.get("position"), "BEGINNING"));
-                            feeds.feed(feed).seek(target);
+                            client(feed, query).seek(target);
                             yield json(200, "{\"ok\":true,\"action\":\"seek\"}");
                         }
                         case "skip-failing" -> {
@@ -217,6 +214,13 @@ public final class TidemarkStudio {
         }
     }
 
+    /** The feed, or one partition of it if the request names one. */
+    private FeedClient<?> client(String feed, Map<String, String> query) {
+        String partition = query.get("partition");
+        FeedClient<?> client = feeds.feed(feed);
+        return partition == null || partition.isBlank() ? client : client.partition(partition);
+    }
+
     private static Position parsePosition(String raw) {
         return switch (raw.trim().toUpperCase(java.util.Locale.ROOT)) {
             case "BEGINNING" -> Position.BEGINNING;
@@ -228,14 +232,28 @@ public final class TidemarkStudio {
 
     private String overviewJson() {
         FeedHealth health = feeds.health();
-        List<FeedStatus> statuses = feeds.isRunning() ? feeds.admin().statuses() : List.of();
+        FeedAdmin.Snapshot snapshot = feeds.isRunning() ? feeds.admin().snapshot(true) : null;
+        List<FeedStatus> statuses = snapshot != null ? snapshot.statuses() : List.of();
         Map<String, Feed<?>> byName = feeds.feeds().stream()
             .collect(java.util.stream.Collectors.toMap(Feed::name, f -> f));
         StringBuilder sb = new StringBuilder(1024);
         sb.append("{\"health\":\"").append(health.status()).append('"');
         sb.append(",\"running\":").append(feeds.isRunning());
         sb.append(",\"schema\":\"").append(esc(feeds.schema())).append('"');
-        sb.append(",\"feeds\":[");
+        sb.append(",\"at\":").append(quoted(snapshot != null ? snapshot.at() : null));
+        sb.append(",\"error\":").append(quoted(health.error()));
+        sb.append(",\"problems\":[");
+        for (int i = 0; i < health.problems().size(); i++) {
+            if (i > 0) sb.append(',');
+            FeedHealth.Problem p = health.problems().get(i);
+            sb.append("{\"feed\":").append(quoted(p.feed()));
+            sb.append(",\"partition\":").append(quoted(p.partition()));
+            sb.append(",\"kind\":").append(quoted(p.kind()));
+            sb.append(",\"effect\":").append(quoted(p.effect()));
+            sb.append(",\"since\":").append(quoted(p.since()));
+            sb.append(",\"detail\":").append(quoted(p.detail())).append('}');
+        }
+        sb.append("],\"feeds\":[");
         for (int i = 0; i < statuses.size(); i++) {
             if (i > 0) sb.append(',');
             FeedStatus s = statuses.get(i);
@@ -244,6 +262,13 @@ public final class TidemarkStudio {
             int shadowDiffCount = shadowOf != null ? feeds.shadowDiffs(s.feed(), 1_000).size() : 0;
             sb.append("{\"name\":\"").append(esc(s.feed())).append('"');
             sb.append(",\"paused\":").append(s.paused());
+            sb.append(",\"pausedAt\":").append(quoted(s.pausedAt()));
+            sb.append(",\"pausedReason\":").append(quoted(s.pausedReason()));
+            sb.append(",\"pausedBy\":").append(quoted(s.pausedBy()));
+            sb.append(",\"source\":").append(quoted(meta != null ? meta.source().description() : null));
+            sb.append(",\"deduplicated\":").append(s.deduplicated());
+            sb.append(",\"pollIntervalMs\":").append(meta != null ? meta.options().pollInterval().toMillis() : "null");
+            sb.append(",\"poisonPolicy\":").append(quoted(meta != null ? meta.options().poisonPolicy() : null));
             sb.append(",\"direction\":\"").append(s.direction()).append('"');
             sb.append(",\"priority\":\"").append(meta != null ? meta.priority() : "NORMAL").append('"');
             sb.append(",\"commitLanes\":").append(meta != null ? meta.commitLanes() : 1);
@@ -269,7 +294,16 @@ public final class TidemarkStudio {
                 sb.append(",\"failures\":").append(p.failures());
                 sb.append(",\"lag\":").append(p.lag() != null ? p.lag() : "null");
                 sb.append(",\"cursor\":").append(p.cursor() != null ? "\"" + esc(p.cursor()) + "\"" : "null");
-                sb.append(",\"lastError\":").append(p.lastError() != null ? "\"" + esc(p.lastError()) + "\"" : "null");
+                sb.append(",\"lastError\":").append(quoted(p.lastError()));
+                sb.append(",\"failingSince\":").append(quoted(p.failingSince()));
+                sb.append(",\"lastPolledAt\":").append(quoted(p.lastPolledAt()));
+                sb.append(",\"lastMovedAt\":").append(quoted(p.lastMovedAt()));
+                sb.append(",\"partitionPaused\":").append(p.partitionPaused());
+                sb.append(",\"pausedAt\":").append(quoted(p.pausedAt()));
+                sb.append(",\"pausedReason\":").append(quoted(p.pausedReason()));
+                sb.append(",\"pausedBy\":").append(quoted(p.pausedBy()));
+                sb.append(",\"completed\":").append(p.completed());
+                sb.append(",\"completedAt\":").append(quoted(p.completedAt()));
                 sb.append('}');
             }
             sb.append("]}");
@@ -404,6 +438,11 @@ public final class TidemarkStudio {
         }
     }
 
+    /** A JSON string, or {@code null}. */
+    private static String quoted(@Nullable Object value) {
+        return value == null ? "null" : '"' + esc(value.toString()) + '"';
+    }
+
     private static String esc(@Nullable String s) {
         if (s == null) return "";
         StringBuilder out = new StringBuilder(s.length() + 8);
@@ -424,14 +463,22 @@ public final class TidemarkStudio {
         return out.toString();
     }
 
-    private static byte[] loadUi() {
-        try (InputStream in = TidemarkStudio.class.getResourceAsStream("/io/github/khopland/tidemark/studio/index.html")) {
-            if (in == null) {
-                throw new IllegalStateException("Missing Tidemark Studio index.html resource");
+    private static Response page() {
+        byte[] page = Page.HTML_BYTES;
+        return page != null ? new Response(200, HTML, page)
+            : json(404, "{\"error\":\"Studio was built without its page, with -DskipFrontend\"}");
+    }
+
+    /** Read when somebody opens it, so that the API works without. */
+    private static final class Page {
+        static final byte @Nullable [] HTML_BYTES = load();
+
+        private static byte @Nullable [] load() {
+            try (InputStream in = TidemarkStudio.class.getResourceAsStream("index.html")) {
+                return in == null ? null : in.readAllBytes();
+            } catch (IOException e) {
+                throw new UncheckedIOException("Failed to load the page of Tidemark Studio", e);
             }
-            return in.readAllBytes();
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to load Tidemark Studio UI", e);
         }
     }
 }
