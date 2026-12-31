@@ -1,6 +1,6 @@
 # Tidemark
 
-*A working name. Nothing is released yet.*
+*A working name.*
 
 Read feeds on several nodes, with the position in Postgres. For Java 25.
 
