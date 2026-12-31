@@ -112,6 +112,7 @@ final class FeedStatementPlanTest {
         hot.put("find nothing to take", new Hot(300, _ -> assertThat(store.claim(Map.of(FEED, 0), LEASE).taken()).isEmpty()));
         hot.put("renew a lease", new Hot(20, _ -> assertThat(store.renew(Map.of(claimed.lease(), row.id()), LEASE)).hasSize(1)));
         hot.put("claim keys", new Hot(1_400, conn -> store.claimKeys(conn, row, keys, Duration.ofDays(1))));
+        hot.put("check the fence", new Hot(20, conn -> assertThat(store.fence(conn, row, claimed.lease())).isTrue()));
         hot.put("move on", new Hot(60, _ -> assertThat(store.advance(null, row, claimed.lease(), step, 1, 0, true, false, null)).isNotNull()));
         hot.put("forget the keys of a run", new Hot(10, _ -> store.endRun(row, claimed.lease())));
         hot.put("go through old keys", new Hot(8_000, _ -> assertThat(store.pruneKeys(row, "", Duration.ofDays(50))).isNotNull()));
@@ -123,6 +124,7 @@ final class FeedStatementPlanTest {
         hot.put("take rate limit", new Hot(20, _ -> store.takeRateLimit(FEED, new FeedSpec.RateLimit(100, Duration.ofSeconds(1)))));
         hot.put("check parked keys", new Hot(20, _ -> store.activeParkedKeys(FEED, "p1", keys)));
         hot.put("read due parked keys", new Hot(20, _ -> store.dueParkedKeys(FEED, "p1", PAGE)));
+        hot.put("note why a parked key failed", new Hot(20, _ -> store.parkedKeyFailed(row, claimed.lease(), "k1", "boom", Duration.ofSeconds(1))));
         hot.put("list shadow diffs", new Hot(20, _ -> store.shadowDiffs(FEED, PAGE)));
         hot.put("promote a shadow", new Hot(20, _ -> store.promoteShadow(FEED, null, "tester")));
         hot.put("wake a feed", new Hot(300, _ -> store.wake(List.of(FEED), null)));

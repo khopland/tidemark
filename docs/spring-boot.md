@@ -85,6 +85,14 @@ Mount `TidemarkStudio` behind your Spring Security rules with `StudioEndpoints.r
 automatically forwards the authenticated `Principal#getName()` (or pass a custom `Function<ServerRequest, String>` actor
 resolver for JWT claims) to `TidemarkStudio`, taking precedence over `?by=` so operator actions cannot be spoofed.
 
+An action that a browser sends from another site gets a 403. The page sends no CSRF token, so leave its path out if Spring Security
+asks for one: `csrf.ignoringRequestMatchers("/tidemark/studio/**")`. If you call `TidemarkStudio.handle(...)` yourself, that check
+is yours to make.
+
+With Spring Boot DevTools, or `tidemark.dev.enabled=true`, Studio is also at `/tidemark/studio` without a login. It only answers
+requests from your own machine, to `localhost`, a name that ends in `.localhost`, or a loopback address. Change the path with
+`tidemark.dev.studio-path`, or turn it off with `tidemark.dev.studio-enabled=false`.
+
 ## Properties
 
 ```yaml

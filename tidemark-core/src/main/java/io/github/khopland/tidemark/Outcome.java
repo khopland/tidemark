@@ -6,7 +6,7 @@ import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Explicit control-flow outcome returned by Tidemark 2.0 handlers, replacing exceptions for
+ * Explicit control-flow outcome returned by handlers, replacing exceptions for
  * retry, dead-letter, skip, and pause decisions.
  */
 public sealed interface Outcome {

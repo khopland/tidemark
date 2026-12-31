@@ -38,6 +38,7 @@ final class FeedStore {
         MOVE + " WHERE p.version = 0 AND p.items_ingested = 0 AND p.items_rejected = 0");
     private static final Sql NOW = sql("now");
     private static final Sql ADVANCE = sql("advance");
+    private static final Sql FENCE = sql("fence");
     private static final Sql CLAIM = sql("claim");
     private static final Sql NEXT = sql("next");
     private static final Sql RENEW = sql("renew");
@@ -384,6 +385,12 @@ final class FeedStore {
             : db.<@Nullable Moved>auto("advance " + row.feed() + "/" + row.partition(), work);
     }
 
+    /** Whether the turn may still move the partition. If so, nobody else can until the transaction of {@code conn} ends. */
+    boolean fence(Connection conn, FeedRow row, UUID lease) throws SQLException {
+        return db.sql(FENCE).set("id", row.id()).set("version", row.version()).set("lease", lease)
+            .one(conn, rs -> rs.getLong("id")) != null;
+    }
+
     /** Lets {@code count} more failing entries of the feed be rejected. */
     void allowSkips(String feed, int count) {
         update("allow failing entries of " + feed + " to be skipped", db.sql(SKIP).set("feed", feed).set("count", count),
@@ -607,10 +614,12 @@ final class FeedStore {
         return db.sql(PARKED_KEY_DELETE).set("feed", feed).set("id", id).update(conn) > 0;
     }
 
-    void parkedKeyFailed(String feed, String partition, String shardKey, String error, Duration retryAfter) {
-        update("record parked key failure for " + feed + "/" + shardKey, db.sql(PARKED_KEY_FAILED)
-            .set("feed", feed)
-            .set("partition", partition)
+    void parkedKeyFailed(FeedRow row, UUID lease, String shardKey, String error, Duration retryAfter) {
+        update("record parked key failure for " + row.feed() + "/" + shardKey, db.sql(PARKED_KEY_FAILED)
+            .set("id", row.id())
+            .set("lease", lease)
+            .set("feed", row.feed())
+            .set("partition", row.partition())
             .set("shard_key", shardKey)
             .set("error", error)
             .set("retry_us", micros(retryAfter)));

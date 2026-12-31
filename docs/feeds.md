@@ -80,10 +80,22 @@ A retry reads the entry from the source again, so the source must still have it 
 only their broker can give them again. The entry is handled after those that came later, so check for that if the order matters.
 Dead letters are kept for 90 days, or until the feed is reset or sought to the beginning, when everything is read again.
 
+### Lanes and keys that fail
+
+`keyBy(...)` with `commitLanes(n)` handles a page in up to `n` transactions at once. Entries with the same key are in the same one,
+in order. Each lane commits by itself, before the position moves. If one fails, or the node dies in between, the whole page is read
+again, and **the lanes that did commit handle their entries again**. So make what the handler writes repeatable, as with
+`ON CONFLICT`, or use `dedupBy(...)`, whose keys commit with the lane. Each lane also holds a connection of its own.
+
+`onKeyError(KeyErrorPolicy.PARK_KEY)` sets an entry that fails aside, and those after it with the same key, and moves on with the
+rest. They are tried again in order, after a backoff. That needs no lanes: without `commitLanes`, everything on the page commits
+together with the position, as always.
+
 ### What a handler can count on
 
 - One node reads a partition at a time. If a node dies, another goes on when its lease has run out (`lease`, 30 seconds).
-- What it writes on `ctx.connection()` commits exactly once, together with the position.
+- What it writes on `ctx.connection()` commits exactly once, together with the position. Not with
+  [`commitLanes`](#lanes-and-keys-that-fail), which can write it again.
 - What it does elsewhere may happen again: the page may be rolled back after it. Make it repeatable.
 
 ## Sources
@@ -92,7 +104,6 @@ Dead letters are kept for 90 days, or until the feed is reset or sought to the b
 |---|---|
 | `tidemark-core` | `JdbcFeedSource` (a database table), `PartitionedSource` (partitions that come and go, each with a source of its own) |
 | `tidemark-publish` | `PublishedFeeds` (`fromPublished(...)` / `topic(...)` for local Postgres published feeds) |
-| `tidemark-cdc` | `PostgresCdcSource` (PostgreSQL logical replication via `pgoutput`) |
 | `tidemark-web` | `WebFeedSource` (Atom, RSS and JSON Feed), `AtomArchiveSource` (RFC 5005 and custom rel archives), `AtomHopperSource` (Atom Hopper `?marker=&direction=`), `AtomOffsetSource` (linked-upper and named-upper numeric Atom offset feeds), `PublishedFeedSource` (what another application publishes with `tidemark-publish`), `LogSource` (NDJSON and JSON text sequences, in a file or over HTTP), `SseSource` (server-sent events), `HttpApiSource` (any HTTP API, with builder support for reverse/latest/bounded/lag), and `FeedHttp` (standalone safe HTTP helper for custom sources) |
 | `tidemark-kafka` | `KafkaSource` |
 | `tidemark-test` | `MemoryFeed`, `MemoryQueue`, `MemoryPubSub` and test kits for your own sources |
@@ -467,12 +478,22 @@ public Decision handle(Task<Order> task) {
 
 ## Coming from Varde
 
-The feeds were a module of Varde up to 0.3.0. Set `schema("varde")`, or the schema that Varde had, and `start()` takes over the
-tables with all positions, deduplication keys, events, pauses and replays. The names of feeds are made as before, but from
-`@FeedName` instead of `@VardeName`: a feed whose annotation you forget to change starts over.
+The feeds were a module of Varde up to 0.3.0. Tidemark has tables of its own and doesn't take over those of Varde, so give it
+another schema than Varde's: `tidemark`, unless you set `schema(...)`. In a schema with the feed tables of Varde, `start()` fails.
 
-Nodes with Varde 0.3.0 can go on reading while you deploy: each page is still committed once. They may log `cached plan must not
-change result type` once for a connection, and try again.
+Positions don't come along by themselves, and a feed without one starts from the beginning. Stop the feed in Varde, and let
+Tidemark start where it was:
+
+```java
+FeedSpec.named("releases")
+    .from(source)
+    .initialPosition(partition -> vardeCursor("releases", partition)) // asked only for a partition that has no position yet
+```
+
+`vardeCursor` is yours: read `cursor_value` from `varde.feed` by `feed_name` and `partition_name`, and return
+`Position.cursor(value)`, or null if there is none. Deduplication keys, the events of published feeds, pauses, replays and history
+stay behind. So let the sinks of a published feed send what is left before you switch, and be ready to see an entry again that
+only its key kept out.
 
 In your code:
 

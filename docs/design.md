@@ -85,6 +85,11 @@ Two things have to match when a turn moves a position, in the transaction of the
 If either doesn't match, the page is rolled back and `FeedChangedException` ends the turn. That is not a failure of the feed.
 Recording a failure and giving back are fenced on the lease too.
 
+With `commitLanes`, several transactions commit before the one that moves the position. Each asks for the same two things last,
+with `fence.sql`, and locks the row until it has committed, so a node that has lost the partition commits none of them. But the
+lanes and the position are not one transaction: if a lane fails, those that did commit are run again. A page with one lane,
+such as one that only parks keys, commits with the position. A parked entry that is handled again is fenced in the same way.
+
 So the database decides, not the clocks: a lease that runs out too early only leads to double work. What a handler or a sink
 sends to *other* systems can always be sent twice, and must be repeatable.
 

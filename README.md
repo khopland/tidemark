@@ -10,6 +10,7 @@ and what if a node dies halfway? Tidemark answers them with the Postgres you hav
 nothing else to run.
 
 - **The position commits with your writes.** What a handler writes on the page's connection is stored exactly once.
+  (Only [`commitLanes`](docs/feeds.md#lanes-and-keys-that-fail) trades that for speed.)
 - **Each partition is read by one node at a time**, and by another when that one stops or dies.
 - **Operate it:** pause, seek, replay a range, look ahead, skip what fails.
 - **Remember what was seen** with deduplication keys, for sources that repeat themselves.
@@ -108,7 +109,6 @@ scope `read:packages`. Put it in `~/.m2/settings.xml`, under the id of the repos
 | `tidemark-bom` | The versions of the others, to import |
 | `tidemark-core` | Declarative `FeedSpec` pipelines, `Entry<E>`, sealed `Outcome`, key-sharded virtual lanes, hybrid `LISTEN/NOTIFY`, cluster rate limits, shadow diffs, `TransactionalSink`, `FeedExtension`, and `JdbcFeedSource`. 4 core tables; needs only the Postgres driver, SLF4J and JSpecify |
 | `tidemark-publish` | Optional transactional outbox & published feeds (`PublishedFeeds`, `PublishedFeed`, `PublishedFeedReader`, `UpcasterRegistry`, `EventCodecs`, unlimited or time-based retention, local multi-consumer topics). Adds `feed_log` and `feed_event` only when included |
-| `tidemark-cdc` | Native PostgreSQL logical replication (`pgoutput`) `PostgresCdcSource` with `Lsn` cursors and leased slot failover |
 | `tidemark-web` | Atom, RSS, JSON Feed, `AtomArchiveSource`, `AtomHopperSource`, `AtomOffsetSource`, `FeedHttp`, `HttpApiSource`, CloudEvents 1.0, `WebhookSink` (HMAC-SHA256 + circuit breaker), `WebhookIngress`, SSE and log files |
 | `tidemark-studio` | Zero-dependency embeddable Ops UI and JSON API (`TidemarkStudio`) |
 | `tidemark-kafka` | A Kafka topic as a source or a sink |

@@ -611,6 +611,10 @@ public final class FeedSpec<E> {
     /**
      * Number of key-sharded virtual lanes used to execute and commit Postgres transactions concurrently
      * within a single partition (default 1). Requires {@link #keyBy(Function)} when greater than 1.
+     *
+     * <p>With more than one, each lane commits by itself before the position moves. If a lane fails, or the node dies in between,
+     * the page is read again and the lanes that did commit handle their entries again. So what the handler writes must be
+     * repeatable, or the feed must use {@link #dedupBy}, whose keys commit with the lane.
      */
     public FeedSpec<E> commitLanes(int lanes) {
         if (lanes < 1) {

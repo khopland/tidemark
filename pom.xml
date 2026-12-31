@@ -46,7 +46,6 @@
     <module>tidemark-bom</module>
     <module>tidemark-core</module>
     <module>tidemark-publish</module>
-    <module>tidemark-cdc</module>
     <module>tidemark-web</module>
     <module>tidemark-studio</module>
     <module>tidemark-test</module>
@@ -92,11 +91,6 @@
       <dependency>
         <groupId>io.github.khopland.tidemark</groupId>
         <artifactId>tidemark-publish</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>io.github.khopland.tidemark</groupId>
-        <artifactId>tidemark-cdc</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
