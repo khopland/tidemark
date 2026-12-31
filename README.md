@@ -63,7 +63,7 @@ modules you need without a version:
     <dependency>
       <groupId>io.github.khopland.tidemark</groupId>
       <artifactId>tidemark-bom</artifactId>
-      <version>0.1.0</version>
+      <version>0.2.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>

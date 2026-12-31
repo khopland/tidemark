@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
 ### Studio
 - **A new page:** Studio has pages for the overview, the health, each feed and the lineage, with entries per second and lag over time. It shows what the old one left out: why a feed is paused and by whom, since when it fails, its replays and its history. Actions that can't be undone ask first. ⌘K goes to a feed by its name. The page is React now, and still one file in the jar without dependencies.
 - **One partition at a time:** `pause`, `resume`, `poll`, `seek` and `reset` of the API take a `partition`, as `peek` does, and the page has buttons for it. Before, such a request was for the whole feed.
@@ -74,5 +76,6 @@ The first version. It began as the feed modules of Varde, and differs from Varde
 - Tasks of Varde can still commit with a page, and events with a task; see [docs/feeds.md](docs/feeds.md#with-varde).
 - The tables of Varde 0.3.0 are not taken over. A feed can start from the position it had there; see [docs/feeds.md](docs/feeds.md#coming-from-varde).
 
-[Unreleased]: https://github.com/khopland/tidemark/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/khopland/tidemark/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/khopland/tidemark/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/khopland/tidemark/releases/tag/v0.1.0
