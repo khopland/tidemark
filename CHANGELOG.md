@@ -2,8 +2,6 @@
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-31
-
 ### Performance
 - **Fewer transactions for many partitions:** A node takes partitions that are due at about the same time together, and gives back together those whose turns end together. A partition can be read up to a twentieth of the shortest poll interval late, at most 250 ms. Wake-ups are as fast as before.
 - **`clusterRateLimit` doesn't wait for the disk:** Each page took a permit in a transaction that was flushed.
@@ -63,10 +61,9 @@ The first version. It began as the feed modules of Varde, and differs from Varde
 - `tidemark-micrometer`: metrics and traces, with a Grafana dashboard and alerts for Prometheus.
 - `KafkaSource` logs a warning when records were deleted before it read them, and `onGap(...)` takes the gap instead.
 - `keepUntilSent(true)` keeps the events of a published feed past their retention until every sink has sent them.
-- `tidemark-bom` has the versions of all modules. Releases are on GitHub Packages.
+- `tidemark-bom` has the versions of all modules. Releases are on Maven Central.
 - The sources for RabbitMQ and SQS are left out.
 - Tasks of Varde can still commit with a page, and events with a task; see [docs/feeds.md](docs/feeds.md#with-varde).
 - The tables of Varde 0.3.0 are not taken over. A feed can start from the position it had there; see [docs/feeds.md](docs/feeds.md#coming-from-varde).
 
-[Unreleased]: https://github.com/khopland/tidemark/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/khopland/tidemark/releases/tag/v0.1.0
+[Unreleased]: https://github.com/khopland/tidemark/commits/main

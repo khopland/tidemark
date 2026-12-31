@@ -34,14 +34,6 @@
     <url>https://github.com/khopland/tidemark</url>
   </scm>
 
-  <distributionManagement>
-    <repository>
-      <id>github</id>
-      <name>GitHub Packages</name>
-      <url>https://maven.pkg.github.com/khopland/tidemark</url>
-    </repository>
-  </distributionManagement>
-
   <modules>
     <module>tidemark-bom</module>
     <module>tidemark-core</module>
@@ -352,8 +344,8 @@
 
   <profiles>
     <!--
-      Builds the sources and Javadoc jars and the SBOMs. `deploy` uploads them to GitHub Packages. The release workflow runs
-      it on a published GitHub release; RELEASING.md has the steps.
+      Builds the sources and Javadoc jars and the SBOMs. The release workflow runs it, together with `central`, on a published
+      GitHub release; RELEASING.md has the steps.
     -->
     <profile>
       <id>release</id>
@@ -432,8 +424,8 @@
       </build>
     </profile>
     <!--
-      Not in use yet. Together with `release` it signs everything, and makes `deploy` upload one bundle to Maven Central instead
-      of to GitHub Packages.
+      Together with `release` it signs everything, and makes `deploy` upload one bundle to Maven Central. Apart from `release`, so
+      that the release build runs without a key.
     -->
     <profile>
       <id>central</id>
