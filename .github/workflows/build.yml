@@ -29,7 +29,30 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      # tidemark-studio builds its page with it
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tidemark-studio/frontend/package-lock.json
       - run: mvn -B -ntp verify -Dembedded-postgres-binaries.version=${{ matrix.postgres }}
+
+  studio:
+    name: Studio's page
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: tidemark-studio/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tidemark-studio/frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
 
   alerts:
     runs-on: ubuntu-latest
@@ -52,6 +75,12 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      # tidemark-studio builds its page with it
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tidemark-studio/frontend/package-lock.json
       - run: >-
           mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.26.0:set
           -DnewVersion=0.0.0-ci -DprocessAllModules -DgenerateBackupPoms=false

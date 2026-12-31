@@ -85,6 +85,16 @@ Mount `TidemarkStudio` behind your Spring Security rules with `StudioEndpoints.r
 automatically forwards the authenticated `Principal#getName()` (or pass a custom `Function<ServerRequest, String>` actor
 resolver for JWT claims) to `TidemarkStudio`, taking precedence over `?by=` so operator actions cannot be spoofed.
 
+It has these pages:
+
+- **Overview**: entries per second and lag since you opened it, and what fails or is paused.
+- **Health**: what `feeds.health()` says, and since when.
+- **Feeds**: every feed. Open one for its partitions, dead letters, parked keys, shadow differences, replays and history, to peek at
+  entries, and to pause or move the feed or one partition.
+- **Lineage**: which feeds read from which.
+
+⌘K, Ctrl+K or `/` goes to a feed by its name. An address can be shared: the page and the feed are in it, after the `#`.
+
 An action that a browser sends from another site gets a 403. The page sends no CSRF token, so leave its path out if Spring Security
 asks for one: `csrf.ignoringRequestMatchers("/tidemark/studio/**")`. If you call `TidemarkStudio.handle(...)` yourself, that check
 is yours to make.

@@ -15,6 +15,8 @@
 
   <properties>
     <tidemark.module.name>io.github.khopland.tidemark.studio</tidemark.module.name>
+    <!-- Leaves the page as it was built before, or out. For those without Node -->
+    <skipFrontend>false</skipFrontend>
   </properties>
 
   <dependencies>
@@ -42,4 +44,53 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>build-frontend</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <configuration>
+              <skip>${skipFrontend}</skip>
+              <workingDirectory>${project.basedir}/frontend</workingDirectory>
+              <executable>sh</executable>
+              <arguments>
+                <argument>-c</argument>
+                <argument>([ -d node_modules ] &amp;&amp; [ package-lock.json -ot node_modules/.package-lock.json ] || npm ci --no-audit --no-fund) &amp;&amp; npm run build</argument>
+              </arguments>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-resources-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>copy-frontend</id>
+            <phase>process-resources</phase>
+            <goals>
+              <goal>copy-resources</goal>
+            </goals>
+            <configuration>
+              <outputDirectory>${project.build.outputDirectory}/io/github/khopland/tidemark/studio</outputDirectory>
+              <resources>
+                <resource>
+                  <directory>${project.basedir}/frontend/dist</directory>
+                  <filtering>false</filtering>
+                </resource>
+              </resources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>
