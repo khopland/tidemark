@@ -1,1 +1,2 @@
 # The SHA-256 of the scripts in schema/ that are released, and so never change.
+78dbe3002f29465dbeeb9faba88bf09756048980e7b9db30c66fb87f526b7c4d  V001__publish.sql

@@ -1,1 +1,2 @@
 # The SHA-256 of the scripts in schema/ that are released, and so never change. RELEASING.md says when to add one.
+64cfcc29f1076c8c85df41fea5956bffc4ffa5b29f1c408c0068355c22d0b795  V001__feeds.sql
