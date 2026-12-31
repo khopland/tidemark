@@ -1,7 +1,5 @@
 # Tidemark
 
-*A working name.*
-
 Read feeds on several nodes, with the position in Postgres. For Java 25.
 
 A feed is anything you read from a position: an Atom or RSS feed, an HTTP API with a cursor, a Kafka topic, a table, a log file.
@@ -56,17 +54,10 @@ feeds.health();                                                    // what fails
 
 ## Install
 
-Releases are on [GitHub Packages](https://github.com/khopland/tidemark/packages), not on Maven Central yet. Import the BOM, and
-add the modules you need without a version:
+Releases are on [Maven Central](https://central.sonatype.com/namespace/io.github.khopland.tidemark). Import the BOM, and add the
+modules you need without a version:
 
 ```xml
-<repositories>
-  <repository>
-    <id>github-tidemark</id>
-    <url>https://maven.pkg.github.com/khopland/tidemark</url>
-  </repository>
-</repositories>
-
 <dependencyManagement>
   <dependencies>
     <dependency>
@@ -85,21 +76,6 @@ add the modules you need without a version:
     <artifactId>tidemark-core</artifactId>
   </dependency>
 </dependencies>
-```
-
-GitHub asks for a token even for public packages: a [personal access token (classic)](https://github.com/settings/tokens) with the
-scope `read:packages`. Put it in `~/.m2/settings.xml`, under the id of the repository:
-
-```xml
-<settings>
-  <servers>
-    <server>
-      <id>github-tidemark</id>
-      <username>your GitHub user name</username>
-      <password>${env.GITHUB_PACKAGES_TOKEN}</password>
-    </server>
-  </servers>
-</settings>
 ```
 
 ## Modules
