@@ -7,7 +7,7 @@ import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Envelope passed to Tidemark 2.0 pipeline stages and handlers, carrying both the decoded entry
+ * Envelope passed to pipeline stages and handlers, carrying both the decoded entry
  * value and its source/runtime metadata (cursor, headers, timestamp, partition, attempt, replay).
  *
  * @param value     the decoded entry value

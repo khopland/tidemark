@@ -42,6 +42,9 @@ are no secrets to set up.
      released=$PWD/tidemark-test/src/test/resources/io/github/khopland/tidemark/released-scripts.txt
      (cd tidemark-core/src/main/resources/io/github/khopland/tidemark/schema && shasum -a 256 V*.sql) |
        grep -vxFf "$released" >> "$released"
+     released=$PWD/tidemark-publish/src/main/resources/io/github/khopland/tidemark/publish/released-scripts.txt
+     (cd tidemark-publish/src/main/resources/io/github/khopland/tidemark/publish/schema && shasum -a 256 V*.sql) |
+       grep -vxFf "$released" >> "$released"
      ```
 
 **If the workflow fails**, nothing is uploaded unless every module has passed. Fix the cause and run *Actions → release → Run

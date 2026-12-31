@@ -18,6 +18,7 @@ import io.github.khopland.tidemark.Entry;
 import io.github.khopland.tidemark.FeedName;
 import io.github.khopland.tidemark.FeedSpec;
 import io.github.khopland.tidemark.Feeds;
+import io.github.khopland.tidemark.KeyErrorPolicy;
 import io.github.khopland.tidemark.PartitionStatus;
 import io.github.khopland.tidemark.source.FeedSource;
 
@@ -276,7 +277,111 @@ final class FailoverTest {
         assertThat(status(node).failures()).isZero();
     }
 
+    /** Several lanes commit before the position does, so each has to find out by itself. */
+    @Test
+    void aNodeThatFreezesPastItsLeaseCommitsNoneOfItsLanes() throws Exception {
+        CountDownLatch blocked = new CountDownLatch(4);
+        CountDownLatch go = new CountDownLatch(1);
+        Feeds first = tester.node(feeds -> feeds.lease(LEASE).spec(keyed().commitLanes(4).forEach((entry, ctx) -> {
+            ctx.update("INSERT INTO seen VALUES (?, 'frozen')", entry.value());
+            blocked.countDown();
+            go.await();
+        })));
+        Feeds second = tester.node(feeds -> feeds.lease(LEASE).spec(keyed().commitLanes(4).forEach((entry, ctx) ->
+            ctx.update("INSERT INTO seen VALUES (?, 'other')", entry.value()))));
+        append(1, 4);
+        Thread reading = read(first);
+        assertThat(blocked.await(10, TimeUnit.SECONDS)).isTrue();
+
+        tester.advanceClock(LEASE);
+        tester.read(second);
+        go.countDown();
+        reading.join();
+        assertThat(seen()).containsExactly("1 other", "2 other", "3 other", "4 other");
+        assertThat(status(second).cursor()).isEqualTo("4");
+        assertThat(status(second).failures()).isZero();
+    }
+
+    @Test
+    void aPauseStopsLanesThatHaveNotCommitted() throws Exception {
+        CountDownLatch blocked = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        Feeds node = tester.node(feeds -> feeds.lease(LEASE).spec(keyed().commitLanes(2).forEach((entry, ctx) -> {
+            ctx.update("INSERT INTO seen VALUES (?, 'a')", entry.value());
+            blocked.countDown();
+            go.await();
+        })));
+        append(1, 2);
+        Thread reading = read(node);
+        assertThat(blocked.await(10, TimeUnit.SECONDS)).isTrue();
+        node.feed("copy").pause("wait", "ops");
+        go.countDown();
+        reading.join();
+        assertThat(seen()).isEmpty();
+
+        node.feed("copy").resume();
+        tester.read(node);
+        assertThat(seen()).containsExactly("1 a", "2 a");
+    }
+
+    /** What docs/feeds.md warns of: the lanes that did commit are run again. */
+    @Test
+    void aLaneThatFailsLetsTheOthersRunAgain() throws Exception {
+        assertThat(seenWhenOneOfTwoLanesFailsOnce(keyed())).containsExactly("1 a", "1 a", "2 a");
+    }
+
+    /** And what it advises: the keys commit with the lane. */
+    @Test
+    void aLaneThatFailsRepeatsNothingWithDeduplication() throws Exception {
+        assertThat(seenWhenOneOfTwoLanesFailsOnce(keyed().dedupBy(Entry::value))).containsExactly("1 a", "2 a");
+    }
+
+    private List<String> seenWhenOneOfTwoLanesFailsOnce(FeedSpec<String> spec) throws Exception {
+        AtomicBoolean fail = new AtomicBoolean(true);
+        Feeds node = tester.node(feeds -> feeds.spec(spec.commitLanes(2).forEach((entry, ctx) -> {
+            if (entry.value().equals("2") && fail.getAndSet(false)) {
+                await(() -> rows() == 1); // the other lane has committed
+                throw new IllegalStateException("fails once");
+            }
+            ctx.update("INSERT INTO seen VALUES (?, 'a')", entry.value());
+        })));
+        append(1, 2);
+        tester.read(node);
+        assertThat(status(node).cursor()).isEqualTo("0");
+        tester.advanceClock(Duration.ofSeconds(2));
+        tester.read(node);
+        assertThat(status(node).cursor()).isEqualTo("2");
+        return seen();
+    }
+
+    /** Parking keys doesn't need more than one lane, and one lane commits with the position. */
+    @Test
+    void aLostAnswerToACommitDoesNotRepeatAPageThatMayParkKeys() throws Exception {
+        FlakyDataSource network = new FlakyDataSource(tester.database().newPool(5));
+        Feeds node = tester.node(network, feeds -> feeds.spec(keyed().onKeyError(KeyErrorPolicy.PARK_KEY).forEach((entry, ctx) ->
+            ctx.update("INSERT INTO seen VALUES (?, 'a')", entry.value()))));
+        append(1, 3);
+        network.loseNextCommitAnswer();
+        tester.read(node);
+        tester.advanceClock(Duration.ofSeconds(2));
+        tester.read(node);
+        assertThat(seen()).containsExactly("1 a", "2 a", "3 a");
+        assertThat(status(node).cursor()).isEqualTo("3");
+    }
+
     // -------------------------------------------------------------------------
+
+    private FeedSpec<String> keyed() {
+        return FeedSpec.<String>named("copy").from(source).options(o -> o.pollInterval(Duration.ofMillis(1))).keyBy(Entry::value);
+    }
+
+    private long rows() {
+        try {
+            return count("seen");
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     private Feeds node(Copy handler, Duration lease) {
         return tester.node(feeds -> feeds.spec(handler.spec()).lease(lease));

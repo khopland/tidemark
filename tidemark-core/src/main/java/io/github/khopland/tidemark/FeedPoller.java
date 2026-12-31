@@ -382,7 +382,7 @@ final class FeedPoller {
 
         private record ShardedEntry<E>(Entry<E> entry, @Nullable String shardKey, @Nullable String beforeCursor) {}
 
-        private record LaneResult(int ingested, int parked, @Nullable FeedTx tx) {}
+        private record LaneResult(int ingested, FeedTx tx) {}
 
         /** Drains due parked keys in strict per-key FIFO order without blocking live traffic. */
         private void drainParkedKeys() throws Exception {
@@ -412,6 +412,7 @@ final class FeedPoller {
                             switch (outcome) {
                                 case Outcome.Ok _, Outcome.Skip _ -> {
                                     tx.flush();
+                                    fence(tx);
                                     tx.commit();
                                     committedTx = tx;
                                 }
@@ -433,7 +434,7 @@ final class FeedPoller {
                         Exception e = Failures.asException(t);
                         Duration retryAfter = t instanceof RetryOutcomeException r
                             ? r.delay : feed.options().backoff(parked.attempts() + 1);
-                        store.parkedKeyFailed(feed.name(), row.partition(), parked.shardKey(), truncate(e.toString()), retryAfter);
+                        store.parkedKeyFailed(row, leased().id(), parked.shardKey(), truncate(e.toString()), retryAfter);
                         failedThisTurn.add(parked.shardKey());
                     }
                 }
@@ -443,6 +444,9 @@ final class FeedPoller {
         /**
          * Processes a page using key-sharded concurrent commit lanes and optional per-key parking
          * ({@link KeyErrorPolicy#PARK_KEY}) so a failing key never blocks other keys on the partition.
+         *
+         * <p>One lane commits with the position, as any page. Several each commit by themselves before the position moves, so if
+         * one fails, or the node dies in between, the page is read again and the others handle their entries again.
          */
         private void processKeyedLanes(FeedStep<E> step) throws Exception {
             List<Entry<E>> wrapped = feed.wrap(row, step.entries());
@@ -499,123 +503,139 @@ final class FeedPoller {
                 buckets.computeIfAbsent(lane, _ -> new ArrayList<>()).add(item);
             }
 
-            List<LaneResult> results = new ArrayList<>(buckets.size());
             if (buckets.size() == 1) {
-                results.add(runCommitLane(buckets.values().iterator().next(), alreadyParked, parkOnError, step.keepsKeys()));
-            } else {
-                try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                    List<Future<LaneResult>> futures = new ArrayList<>(buckets.size());
-                    for (List<ShardedEntry<E>> bucket : buckets.values()) {
-                        futures.add(executor.submit(() -> runCommitLane(bucket, alreadyParked, parkOnError, step.keepsKeys())));
-                    }
-                    for (Future<LaneResult> future : futures) {
-                        try {
-                            results.add(future.get());
-                        } catch (ExecutionException e) {
-                            futures.forEach(f -> f.cancel(true));
-                            Throwable cause = e.getCause();
-                            if (cause instanceof Exception ex) {
-                                throw ex;
-                            }
-                            if (cause instanceof Error err) {
-                                throw err;
-                            }
-                            throw new FeedException("Commit lane failed", cause);
-                        } catch (InterruptedException e) {
-                            futures.forEach(f -> f.cancel(true));
-                            Thread.currentThread().interrupt();
-                            throw e;
+                try (FeedTx tx = new FeedTx(dataSource, false)) {
+                    ingested += handleLane(tx, buckets.values().iterator().next(), alreadyParked, parkOnError, step.keepsKeys());
+                    advance(tx, step, true);
+                }
+                return;
+            }
+
+            List<LaneResult> results = new ArrayList<>(buckets.size());
+            try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                List<Future<LaneResult>> futures = new ArrayList<>(buckets.size());
+                for (List<ShardedEntry<E>> bucket : buckets.values()) {
+                    futures.add(executor.submit(() -> runCommitLane(bucket, alreadyParked, parkOnError, step.keepsKeys())));
+                }
+                for (Future<LaneResult> future : futures) {
+                    try {
+                        results.add(future.get());
+                    } catch (ExecutionException e) {
+                        futures.forEach(f -> f.cancel(true));
+                        Throwable cause = e.getCause();
+                        if (cause instanceof Exception ex) {
+                            throw ex;
                         }
+                        if (cause instanceof Error err) {
+                            throw err;
+                        }
+                        throw new FeedException("Commit lane failed", cause);
+                    } catch (InterruptedException e) {
+                        futures.forEach(f -> f.cancel(true));
+                        Thread.currentThread().interrupt();
+                        throw e;
                     }
                 }
             }
 
             for (LaneResult r : results) {
                 ingested += r.ingested();
-                if (r.tx() != null) {
-                    laneCommitted.add(r.tx());
-                }
+                laneCommitted.add(r.tx());
             }
             try (FeedTx tx = new FeedTx(dataSource, false)) {
                 advance(tx, step, true);
             }
         }
 
+        /** Handles the entries of one of several lanes, and commits them ahead of the position. */
         private LaneResult runCommitLane(
             List<ShardedEntry<E>> items,
             Set<String> alreadyParked,
             boolean parkOnError,
             boolean keepKeys
         ) throws Exception {
-            int laneIngested = 0;
-            int laneParked = 0;
-            Set<String> parkedInLane = new HashSet<>(alreadyParked);
-            FeedTx committedTx = null;
             try (FeedTx tx = new FeedTx(dataSource, false)) {
-                for (ShardedEntry<E> item : items) {
-                    if (lease != null) {
-                        lease.check();
-                    }
-                    Entry<E> entry = item.entry();
-                    String shardKey = item.shardKey();
-                    if (parkOnError && shardKey != null && parkedInLane.contains(shardKey)) {
-                        store.putParkedKey(tx.connection(), row, shardKey, item.beforeCursor(), entry.cursor(),
-                            "Queued behind parked key " + shardKey, feed.options().backoff(1));
-                        laneParked++;
+                int laneIngested = handleLane(tx, items, alreadyParked, parkOnError, keepKeys);
+                fence(tx);
+                tx.commit();
+                return new LaneResult(laneIngested, tx);
+            }
+        }
+
+        /** For just before a commit that doesn't move the position, which would find out by itself. */
+        private void fence(FeedTx tx) throws SQLException {
+            if (!store.fence(tx.connection(), row, leased().id())) {
+                throw new FeedChangedException("Changed while it was read: " + name());
+            }
+        }
+
+        /** Handles the entries of a lane in {@code tx}, parks those that fail if that is allowed, and returns how many it handled. */
+        private int handleLane(
+            FeedTx tx,
+            List<ShardedEntry<E>> items,
+            Set<String> alreadyParked,
+            boolean parkOnError,
+            boolean keepKeys
+        ) throws Exception {
+            int laneIngested = 0;
+            Set<String> parkedInLane = new HashSet<>(alreadyParked);
+            for (ShardedEntry<E> item : items) {
+                if (lease != null) {
+                    lease.check();
+                }
+                Entry<E> entry = item.entry();
+                String shardKey = item.shardKey();
+                if (parkOnError && shardKey != null && parkedInLane.contains(shardKey)) {
+                    store.putParkedKey(tx.connection(), row, shardKey, item.beforeCursor(), entry.cursor(),
+                        "Queued behind parked key " + shardKey, feed.options().backoff(1));
+                    continue;
+                }
+                FeedTx.Mark mark = tx.mark();
+                try {
+                    List<Entry<E>> unseen = unseen(tx, List.of(entry), keepKeys);
+                    if (unseen.isEmpty()) {
                         continue;
                     }
-                    FeedTx.Mark mark = tx.mark();
-                    try {
-                        List<Entry<E>> unseen = unseen(tx, List.of(entry), keepKeys);
-                        if (unseen.isEmpty()) {
-                            continue;
-                        }
-                        if (feed.isShadow() && !row.shadowPromoted()) {
-                            recordShadowComparisons(unseen);
-                        }
-                        FeedTx.@Nullable Mark dryRunMark = feed.isDryRunRollback() && !row.shadowPromoted() ? tx.mark() : null;
-                        boolean backward = !row.isReplay() && feed.readsBackward(row.scanned());
-                        Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts, backward));
-                        switch (outcome) {
-                            case Outcome.Ok _ -> {
-                                tx.flush();
-                                if (dryRunMark != null) {
-                                    tx.undo(dryRunMark);
-                                }
-                                laneIngested += unseen.size();
-                            }
-                            case Outcome.Skip _ -> {
-                                tx.flush();
-                                if (dryRunMark != null) {
-                                    tx.undo(dryRunMark);
-                                }
-                            }
-                            case Outcome.RetryAfter r -> throw new RetryOutcomeException(r.delay(), r.reason());
-                            case Outcome.DeadLetter d -> throw new DeadLetterOutcomeException(d.reason(), d.cause());
-                            case Outcome.Pause p -> throw new PauseOutcomeException(p.reason());
-                        }
-                    } catch (FeedChangedException | PauseOutcomeException e) {
-                        throw e;
-                    } catch (Throwable t) {
-                        Failures.rethrowFatal(t);
-                        if (!parkOnError || shardKey == null || interrupted()) {
-                            throw Failures.asException(t);
-                        }
-                        tx.undo(mark);
-                        Duration retryAfter = t instanceof RetryOutcomeException r
-                            ? r.delay : feed.options().backoff(1);
-                        store.putParkedKey(tx.connection(), row, shardKey, item.beforeCursor(), entry.cursor(),
-                            truncate(t.toString()), retryAfter);
-                        parkedInLane.add(shardKey);
-                        laneParked++;
+                    if (feed.isShadow() && !row.shadowPromoted()) {
+                        recordShadowComparisons(unseen);
                     }
-                }
-                if (tx.opened() != null) {
-                    tx.commit();
-                    committedTx = tx;
+                    FeedTx.@Nullable Mark dryRunMark = feed.isDryRunRollback() && !row.shadowPromoted() ? tx.mark() : null;
+                    boolean backward = !row.isReplay() && feed.readsBackward(row.scanned());
+                    Outcome outcome = feed.handle(unseen, new FeedContext(row, tx, contexts, backward));
+                    switch (outcome) {
+                        case Outcome.Ok _ -> {
+                            tx.flush();
+                            if (dryRunMark != null) {
+                                tx.undo(dryRunMark);
+                            }
+                            laneIngested += unseen.size();
+                        }
+                        case Outcome.Skip _ -> {
+                            tx.flush();
+                            if (dryRunMark != null) {
+                                tx.undo(dryRunMark);
+                            }
+                        }
+                        case Outcome.RetryAfter r -> throw new RetryOutcomeException(r.delay(), r.reason());
+                        case Outcome.DeadLetter d -> throw new DeadLetterOutcomeException(d.reason(), d.cause());
+                        case Outcome.Pause p -> throw new PauseOutcomeException(p.reason());
+                    }
+                } catch (FeedChangedException | PauseOutcomeException e) {
+                    throw e;
+                } catch (Throwable t) {
+                    Failures.rethrowFatal(t);
+                    if (!parkOnError || shardKey == null || interrupted()) {
+                        throw Failures.asException(t);
+                    }
+                    tx.undo(mark);
+                    Duration retryAfter = t instanceof RetryOutcomeException r
+                        ? r.delay : feed.options().backoff(1);
+                    store.putParkedKey(tx.connection(), row, shardKey, item.beforeCursor(), entry.cursor(),
+                        truncate(t.toString()), retryAfter);
+                    parkedInLane.add(shardKey);
                 }
             }
-            return new LaneResult(laneIngested, laneParked, committedTx);
+            return laneIngested;
         }
 
         /** Handles the page and moves on. Entries that fail are rejected, if that is allowed, or {@link #halt} it. */
