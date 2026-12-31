@@ -2,11 +2,14 @@ package io.github.khopland.tidemark.spring;
 
 import java.net.InetAddress;
 import java.time.Duration;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 import io.github.khopland.tidemark.Feed;
 import io.github.khopland.tidemark.Feeds;
 import io.github.khopland.tidemark.studio.TidemarkStudio;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -17,7 +20,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
-import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
 import org.springframework.web.servlet.function.RouterFunction;
 import org.springframework.web.servlet.function.ServerRequest;
 import org.springframework.web.servlet.function.ServerResponse;
@@ -27,7 +30,7 @@ import org.springframework.web.servlet.function.ServerResponse;
  * <ul>
  *   <li>Fast hot-restart timings ({@code lease=5s}, {@code shutdownTimeout=2s}, {@code pollInterval=1s})</li>
  *   <li>Optional automatic dead-letter retry on restart after fixing handler bugs</li>
- *   <li>Loopback-only ({@code 127.0.0.1}/{@code ::1}) local Tidemark Studio UI</li>
+ *   <li>Loopback-only ({@code 127.0.0.1}/{@code ::1}) local Tidemark Studio UI, at {@code localhost} or a loopback address</li>
  * </ul>
  */
 @AutoConfiguration(before = TidemarkAutoConfiguration.class)
@@ -84,6 +87,8 @@ public class TidemarkDevToolsAutoConfiguration {
     @ConditionalOnClass({RouterFunction.class, TidemarkStudio.class})
     static class LocalStudio {
 
+        private static final Pattern LOCAL_NAME = Pattern.compile("(.+\\.)?localhost|127(\\.\\d{1,3}){3}|\\[::1]");
+
         /** Auto-mounts Tidemark Studio on loopback-only requests in local dev mode. */
         @Bean
         @ConditionalOnProperty(name = "tidemark.dev.studio-enabled", havingValue = "true", matchIfMissing = true)
@@ -91,7 +96,9 @@ public class TidemarkDevToolsAutoConfiguration {
             String path = properties.dev().studioPath();
             log.info("Tidemark dev mode: mounting loopback-only Studio UI at {}", path);
             return StudioEndpoints.routes(feeds, path).filter((request, next) ->
-                isLoopback(request) ? next.handle(request) : ServerResponse.status(HttpStatus.FORBIDDEN).build());
+                isLoopback(request) && isAddressedAsLocal(request)
+                    ? next.handle(request)
+                    : StudioEndpoints.refuse("Only at localhost, from this machine"));
         }
 
         private static boolean isLoopback(ServerRequest request) {
@@ -99,6 +106,20 @@ public class TidemarkDevToolsAutoConfiguration {
                 .map(addr -> addr.getAddress())
                 .map(InetAddress::isLoopbackAddress)
                 .orElse(false);
+        }
+
+        /**
+         * There is no login here, and a request from this machine can still be somebody else's: a site can point its own name at
+         * 127.0.0.1, which makes Studio part of that site to the browser, and a tunnel connects from here. Both show in the name.
+         */
+        private static boolean isAddressedAsLocal(ServerRequest request) {
+            // Usually the same, but a filter may take the URI from X-Forwarded-Host, which such a site can set
+            String header = request.headers().firstHeader(HttpHeaders.HOST);
+            return isLocalName(request.uri().getHost()) && (header == null || isLocalName(header.replaceFirst(":\\d*$", "")));
+        }
+
+        private static boolean isLocalName(@Nullable String host) {
+            return host != null && LOCAL_NAME.matcher(host.toLowerCase(Locale.ROOT)).matches();
         }
     }
 }

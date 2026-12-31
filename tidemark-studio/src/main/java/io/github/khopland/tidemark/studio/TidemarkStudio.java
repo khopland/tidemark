@@ -30,6 +30,9 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Mount behind your application's authentication (or auto-mounted on {@code localhost} when
  * Spring Boot DevTools is active). Never opens a port of its own.
+ *
+ * <p>{@link #handle} knows nothing of the request's headers, so whoever calls it must refuse a {@code POST} that a browser sends
+ * from another site, as {@code StudioEndpoints} of the Spring Boot starter does.
  */
 public final class TidemarkStudio {
 
